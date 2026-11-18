@@ -7,6 +7,9 @@ export interface HandPose {
 }
 
 const palmJoints = [0, 5, 9, 13, 17];
+// Misses, viewport changes and shorter per-device expiry reset immediately
+// through HandOverlay. Also discard stale samples after a suspended event loop.
+export const maxHandGapMs = 1200;
 const buffer = () => Array.from({ length: 21 }, () => ({ x: 0, y: 0, z: 0 }));
 
 // Only suppress subpixel image tremor and submillimetre metric noise. Compare
@@ -106,8 +109,8 @@ export class HandMotion {
       !last ||
       !this.shown ||
       interval <= 0 ||
-      interval > 650 ||
-      now - previousArrival > 650 ||
+      interval >= maxHandGapMs ||
+      now - previousArrival >= maxHandGapMs ||
       last.handedness !== pose.handedness ||
       !!last.world !== !!pose.world ||
       (jump !== undefined && jump > Math.max(0.18, palmLength * 1.6))
@@ -168,7 +171,10 @@ export class HandMotion {
     from.image.forEach((p, i) => Object.assign(this.fromImage[i], p));
     from.world?.forEach((p, i) => Object.assign(this.fromWorld[i], p));
     this.transitionStart = now;
-    this.duration = Math.max(12, Math.min(96, interval * 0.88));
+    // When XR delivers only a dozen display frames per second, a slower
+    // observation still needs two display ticks to reach its measured pose.
+    const maxTransition = Math.max(96, Math.min(160, interval * 0.2));
+    this.duration = Math.max(12, Math.min(maxTransition, interval * 0.88));
     this.displayPose.world = world ? this.displayWorld : undefined;
     this.displayPose.handedness = pose.handedness;
   }

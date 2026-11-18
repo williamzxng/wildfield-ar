@@ -98,16 +98,16 @@ test("a changed hand, a spatial jump, a tracking pause, and a reset each snap to
   for (const [x, stamp, name] of [
     [0.34, 100, "Left"],
     [0.82, 160, "Left"],
-    [0.79, 850, "Left"],
+    [0.79, 1400, "Left"],
   ] as const) {
     const measured = pose(x, 0, name);
     assert.equal(motion.observe(measured, stamp, stamp), measured);
     assert.equal(motion.moving, false);
   }
   motion.reset();
-  assert.equal(motion.sample(900), undefined);
+  assert.equal(motion.sample(1450), undefined);
   const seen = pose(0.71, 0.08, "Left");
-  assert.equal(motion.observe(seen, 920, 925), seen);
+  assert.equal(motion.observe(seen, 1480, 1490), seen);
 });
 
 test("continuous slower inference eases over a bounded display window", () => {
@@ -117,4 +117,26 @@ test("continuous slower inference eases over a bounded display window", () => {
   assert.ok(motion.sample(715)!.image[0].x > 0.31);
   assert.equal(motion.sample(780)!.image[0].x, 0.36);
   assert.equal(motion.moving, false);
+});
+
+test("750–800 ms observations still articulate across 12 Hz XR display ticks", () => {
+  const motion = new HandMotion();
+  motion.observe(pose(0.3), 0, 400);
+  for (const [captured, received, flexion] of [
+    [750, 1165, 0.07],
+    [1550, 1935, 0.02],
+    [2310, 2730, 0.08],
+  ]) {
+    const observed = pose(0.3, flexion);
+    assert.equal(motion.observe(observed, captured, received), undefined);
+    const before = motion.sample(received)!.image[8].z!;
+    const middle = motion.sample(received + 1000 / 12)!.image[8].z!;
+    assert.ok(middle < Math.max(before, -flexion));
+    assert.ok(middle > Math.min(before, -flexion));
+    const end = motion.sample(received + 2000 / 12)!;
+    assert.ok(Math.abs(end.image[8].z! + flexion) < 1e-10);
+    assert.equal(motion.moving, false);
+  }
+  const returned = pose(0.3);
+  assert.equal(motion.observe(returned, 3070, 4150), returned, "stale arrival snaps");
 });

@@ -4,7 +4,7 @@ import type {
   HandLandmarkerOptions,
 } from "@mediapipe/tasks-vision";
 import { RiggedHandRenderer, type HandPoint } from "./riggedHand";
-import { HandMotion, type HandPose } from "./handMotion";
+import { HandMotion, maxHandGapMs, type HandPose } from "./handMotion";
 
 export type HandTrackingStatus =
   | "loading"
@@ -680,7 +680,7 @@ export class HandOverlay {
     clearTimeout(this.expire);
     this.expire = window.setTimeout(
       () => this.hide(),
-      Math.min(1200, Math.max(350, 3 * elapsed)),
+      Math.min(maxHandGapMs, Math.max(350, 3 * elapsed)),
     );
   }
 
