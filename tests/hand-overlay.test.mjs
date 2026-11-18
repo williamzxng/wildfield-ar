@@ -2,41 +2,33 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { HandOverlay } from "../src/ar/handOverlay.ts";
 
-test("hand inference snapshots only one camera frame at a time and discards stale results after a camera reset", (t) => {
+test("a visible XR session snapshots and rigs each fresh pose even when its document is hidden", (t) => {
   let worker,
-    removed = false,
-    terminated = false;
-  const captures = [],
-    joints = [],
+    terminated = false,
+    removed = false;
+  const frames = [],
+    poses = [],
     states = [];
+  const context = {
+    drawImage: (...args) => frames.push(args),
+    getImageData: () => ({ data: new Uint8ClampedArray([35, 35, 35, 255]) }),
+  };
   const surface = {
-    clientWidth: 200,
-    clientHeight: 400,
     style: {},
     setAttribute() {},
     remove() {
       removed = true;
     },
-    getContext: () => ({
-      clearRect() {},
-      beginPath() {},
-      moveTo() {},
-      lineTo() {},
-      stroke() {},
-      fill() {},
-      arc(x, y) {
-        joints.push([x, y]);
-      },
-    }),
+    getContext: () => context,
   };
   const fakeDocument = Object.assign(new EventTarget(), {
-    hidden: false,
+    hidden: true,
     createElement: () => surface,
   });
   const fakeWindow = Object.assign(new EventTarget(), { setTimeout });
-  class TestSnapshot {
+  class Snapshot {
     getContext() {
-      return { drawImage: (...args) => captures.push(args) };
+      return context;
     }
     transferToImageBitmap() {
       return {};
@@ -56,7 +48,7 @@ test("hand inference snapshots only one camera frame at a time and discards stal
   }
   for (const [key, value] of Object.entries({
     Worker: TestWorker,
-    OffscreenCanvas: TestSnapshot,
+    OffscreenCanvas: Snapshot,
     document: fakeDocument,
     window: fakeWindow,
     ImageData: class {},
@@ -69,32 +61,92 @@ test("hand inference snapshots only one camera frame at a time and discards stal
         : Reflect.deleteProperty(globalThis, key),
     );
   }
-  const subject = new HandOverlay({ append() {} }, (status) =>
-    states.push(status),
+  const subject = new HandOverlay(
+    { append() {} },
+    (status) => states.push(status),
+    () => true,
   );
+  subject.renderer = {
+    show: (...args) => poses.push(args),
+    clear() {},
+    dispose() {},
+  };
   const frame = { width: 1080, height: 1920 };
+  const points = Array.from({ length: 21 }, () => ({
+    x: 0.1,
+    y: 0.3,
+    z: -0.04,
+  }));
+  const metric = Array.from({ length: 21 }, () => ({
+    x: 0.01,
+    y: 0.03,
+    z: -0.02,
+  }));
   const result = {
     type: "result",
-    points: Array.from({ length: 21 }, () => ({ x: 0.1, y: 0.3 })),
+    result: {
+      landmarks: [points],
+      worldLandmarks: [metric],
+      handedness: [[{ categoryName: "Right" }]],
+    },
   };
   subject.start();
   worker.reply({ type: "ready" });
   subject.submit(frame, 100);
   subject.submit(frame, 200);
-  assert.deepEqual(captures, [[frame, 0, 0, 360, 640]]);
+  assert.deepEqual(
+    frames.filter((f) => f[0] === frame),
+    [[frame, 0, 0, 1080, 1920, 0, 0, 360, 640]],
+  );
   subject.clear();
   worker.reply(result);
-  assert.equal(joints.length, 0);
-  subject.submit(frame, 200, (p) => ({ x: 1 - p.x, y: p.y }));
+  assert.equal(poses.length, 0);
+  subject.submit(frame, 200, (p) => ({ x: 1 - p.x, y: p.y }), {
+    x: 140,
+    y: 100,
+    width: 800,
+    height: 1000,
+  });
   worker.reply(result);
-  assert.equal(joints.length, 21);
-  assert.deepEqual(joints[8], [180, 120]);
+  assert.deepEqual(frames.filter((f) => f[0] === frame).at(-1), [
+    frame,
+    140,
+    100,
+    800,
+    1000,
+    0,
+    0,
+    512,
+    640,
+  ]);
+  assert.deepEqual(poses[0][0][8], { x: 0.9, y: 0.3, z: -0.04 });
+  assert.equal(poses[0][1], metric);
+  assert.equal(poses[0][2], "Right");
   assert.deepEqual(states, ["loading", "searching", "tracked"]);
   assert.equal(subject.wantsFrame(205), false);
-  subject.submit(frame, 300);
+  subject.clear();
+  const miss = {
+    type: "result",
+    result: { landmarks: [], worldLandmarks: [], handedness: [] },
+  };
+  for (const time of [400, 600, 800]) {
+    subject.submit(frame, time);
+    worker.reply(miss);
+  }
+  subject.submit(frame, 1000);
+  const [, x, y, w, h] = frames.filter((f) => f[0] === frame).at(-1);
+  assert.equal(w, h);
+  assert.ok(w < frame.width);
+  worker.reply(result);
+  assert.equal(poses.length, 2);
+  const point = poses[1][0][8];
+  assert.ok(Math.abs(point.x - (x + 0.1 * w) / frame.width) < 1e-6);
+  assert.ok(Math.abs(point.y - (y + 0.3 * h) / frame.height) < 1e-6);
+  assert.ok(Math.abs(point.z - (-0.04 * w) / frame.width) < 1e-6);
+  subject.submit(frame, 1300);
   subject.dispose();
   worker.reply(result);
-  assert.equal(joints.length, 21);
+  assert.equal(poses.length, 2);
   assert.ok(removed && terminated);
   assert.equal(subject.wantsFrame(500), false);
 });

@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { NativeFloorAR } from "./ar/NativeFloorAR";
 import { CameraFloorAR } from "./ar/CameraFloorAR";
+import { HandCamera } from "./ar/HandCamera";
 import type {
   FloorOptions,
   FloorSession,
@@ -19,8 +20,18 @@ import type {
 } from "./ar/types";
 import "./floor-view.css";
 
-type View = "idle" | "starting" | "ending" | "error" | FloorStatus;
-type Driver = "native" | "camera";
+type View = "idle" | "starting" | "ending" | "error" | "hands" | FloorStatus;
+type Driver = "native" | "camera" | "hands";
+
+const handLabels: Record<HandStatus, string> = {
+  loading: "Loading hand tracker…",
+  searching: "Looking for a hand",
+  tracked: "Hand tracked",
+  "no-frames": "Camera frames paused",
+  "camera-unavailable": "AR camera image unavailable",
+  "render-unavailable": "3D hand unavailable",
+  unavailable: "Hand tracker unavailable",
+};
 
 function startError(cause: unknown) {
   if (cause instanceof DOMException) {
@@ -39,14 +50,15 @@ function startError(cause: unknown) {
 export default function App() {
   const host = useRef<HTMLDivElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
-  const session = useRef<FloorSession | null>(null);
+  const session = useRef<FloorSession | HandCamera | null>(null);
   const generation = useRef(0);
   const [view, setView] = useState<View>("idle");
-  const [driver, setDriver] = useState<Driver>("native");
+  const [driver, setDriver] = useState<Driver>("hands");
   const [supported, setSupported] = useState<boolean | null>(null);
   const [message, setMessage] = useState("");
   const [hand, setHand] = useState<HandStatus>("loading");
   const [waitingHint, setWaitingHint] = useState(false);
+  const [waitingForHand, setWaitingForHand] = useState(false);
 
   useEffect(() => {
     let mounted = true;
@@ -54,7 +66,6 @@ export default function App() {
     const finish = (native: boolean) => {
       if (mounted) {
         setSupported(native);
-        setDriver(native ? "native" : "camera");
       }
     };
     // Support detection happens before the button is enabled. requestSession
@@ -93,8 +104,14 @@ export default function App() {
     const timer = setTimeout(() => setWaitingHint(true), 10000);
     return () => clearTimeout(timer);
   }, [view]);
+  useEffect(() => {
+    setWaitingForHand(false);
+    if (hand !== "searching" || driver === "hands") return;
+    const timer = setTimeout(() => setWaitingForHand(true), 10000);
+    return () => clearTimeout(timer);
+  }, [hand, driver]);
 
-  function end(switchToCamera = false) {
+  function end(next?: Driver) {
     const current = session.current;
     if (!current) return;
     const id = ++generation.current;
@@ -108,14 +125,14 @@ export default function App() {
         if (generation.current !== id) return;
         setView("idle");
         setMessage("");
-        if (switchToCamera) start("camera");
+        if (next) start(next);
       });
   }
 
   function start(method: Driver) {
     if (session.current || !host.current || !overlay.current) return;
     if (!window.isSecureContext) {
-      setMessage("Open this page over HTTPS to use floor tracking.");
+      setMessage("Open this page over HTTPS to use your camera.");
       setView("error");
       return;
     }
@@ -155,16 +172,24 @@ export default function App() {
     };
     try {
       const next =
-        method === "native"
-          ? new NativeFloorAR(options)
-          : new CameraFloorAR(options);
+        method === "hands"
+          ? new HandCamera(options)
+          : method === "native"
+            ? new NativeFloorAR(options)
+            : new CameraFloorAR(options);
       session.current = next;
       void next
         .start()
         .then(() => {
           if (id !== generation.current) return;
           started = true;
-          setView((current) => (current === "starting" ? "scanning" : current));
+          setView((current) =>
+            current === "starting"
+              ? method === "hands"
+                ? "hands"
+                : "scanning"
+              : current,
+          );
         })
         .catch((cause) => fail(startError(cause)));
     } catch (cause) {
@@ -174,6 +199,20 @@ export default function App() {
 
   const intro = view === "idle" || view === "error";
   const busy = view === "starting" || view === "ending";
+  const handOnly = driver === "hands";
+  const handTrouble =
+    hand === "no-frames" ||
+    hand === "camera-unavailable" ||
+    hand === "unavailable" ||
+    hand === "render-unavailable";
+  function place() {
+    const current = session.current;
+    if (current && "place" in current) current.place();
+  }
+  function reposition() {
+    const current = session.current;
+    if (current && "reposition" in current) current.reposition();
+  }
   return (
     <main
       className="floor-app"
@@ -185,7 +224,7 @@ export default function App() {
         ref={host}
         className="ar-stage"
         onClick={() => {
-          if (driver === "camera" && view === "ready") session.current?.place();
+          if (driver === "camera" && view === "ready") place();
         }}
       />
       <div ref={overlay} className={"floor-overlay" + (intro ? " intro" : "")}>
@@ -197,41 +236,38 @@ export default function App() {
             </div>
             <img
               className="welcome-sprite"
-              src="/mossprout.png"
-              alt="Mossprout, a green woodland creature"
+              src="/field-glove.webp"
+              alt="Mint-green articulated glove with a short wrist cuff"
             />
             <div className="launch-copy">
-              <h1>Place Mossprout</h1>
-              <p>
-                Place Mossprout on your floor, then bring a hand into view to
-                see your fingers move.
-              </p>
+              <h1>Wildfield AR</h1>
+              <p>Bring your hand into view to move its 3D double.</p>
               {message && (
                 <p className="floor-error" role="alert">
                   {message}
                 </p>
               )}
-              <button
-                className="start-ar"
-                disabled={supported === null}
-                onClick={() => start(driver)}
-              >
-                <ScanLine size={21} />
-                {view === "error" ? "Try again" : "Start AR"}
+              <button className="start-ar" onClick={() => start("hands")}>
+                <Hand size={21} />
+                Track my hand
                 <ArrowUpRight size={18} />
               </button>
-              {view === "error" && (driver === "native" || supported) && (
-                <button
-                  className="alternate-ar"
-                  onClick={() =>
-                    start(driver === "native" ? "camera" : "native")
-                  }
-                >
-                  {driver === "native"
-                    ? "Use camera tracking"
-                    : "Use native AR"}
-                </button>
-              )}
+              <button
+                className="floor-launch"
+                disabled={supported === null}
+                onClick={() =>
+                  start(
+                    view === "error" && driver === "native"
+                      ? "camera"
+                      : supported
+                        ? "native"
+                        : "camera",
+                  )
+                }
+              >
+                <ScanLine size={17} />
+                Place Mossprout
+              </button>
               <div>
                 <a
                   href="/THIRD-PARTY-NOTICES.txt"
@@ -246,9 +282,11 @@ export default function App() {
         ) : (
           <>
             <header className="floor-top">
-              <div className="creature-name">
-                <Leaf size={16} /> Mossprout
-              </div>
+              {!handOnly && (
+                <div className="creature-name">
+                  <Leaf size={16} /> Mossprout
+                </div>
+              )}
               {!busy && (
                 <div
                   className="hand-indicator"
@@ -256,13 +294,7 @@ export default function App() {
                   aria-live="polite"
                 >
                   <Hand size={15} aria-hidden />
-                  {hand === "tracked"
-                    ? "Hand tracked"
-                    : hand === "loading"
-                      ? "Loading hands…"
-                      : hand === "searching"
-                        ? "Show your hand"
-                        : "Hands unavailable"}
+                  {handLabels[hand]}
                 </div>
               )}
               <button
@@ -275,44 +307,67 @@ export default function App() {
               </button>
             </header>
             <div className="floor-actions">
-              <div role="status" aria-live="polite" className="floor-status">
-                {view === "starting"
-                  ? "Starting floor tracking…"
-                  : view === "ending"
-                    ? "Closing camera…"
-                    : view === "scanning"
-                      ? waitingHint
-                        ? "Try a brighter floor with visible texture. Move slowly sideways."
-                        : "Point at the floor and move your phone slowly side to side."
-                      : view === "lost"
-                        ? "Tracking paused. Point back at the same patch of floor."
-                        : view === "ready"
-                          ? "Floor found"
-                          : "Mossprout placed"}
-              </div>
+              {view !== "hands" && (
+                <div role="status" aria-live="polite" className="floor-status">
+                  {view === "starting"
+                    ? handOnly
+                      ? "Opening rear camera…"
+                      : "Starting floor tracking…"
+                    : view === "ending"
+                      ? "Closing camera…"
+                      : view === "scanning"
+                        ? waitingHint
+                          ? "Try a brighter floor with visible texture. Move slowly sideways."
+                          : "Point at the floor and move your phone slowly side to side."
+                        : view === "lost"
+                          ? "Tracking paused. Point back at the same patch of floor."
+                          : view === "ready"
+                            ? "Floor found"
+                            : "Mossprout placed"}
+                </div>
+              )}
+              {view === "hands" && hand === "searching" && (
+                <div className="floor-status">
+                  Show your whole hand to the rear camera, from wrist to
+                  fingertips.
+                </div>
+              )}
+              {handTrouble && !busy && (
+                <div className="floor-status hand-help">
+                  {hand === "no-frames"
+                    ? "The tracker stopped receiving camera frames."
+                    : hand === "camera-unavailable"
+                      ? "Your AR session can place Mossprout, but the hand tracker needs a camera image."
+                      : hand === "render-unavailable"
+                        ? "The phone could not draw the 3D hand."
+                        : "The hand model could not start on this phone."}
+                </div>
+              )}
               {view === "ready" && (
-                <button
-                  className="place-button"
-                  onClick={() => session.current?.place()}
-                >
+                <button className="place-button" onClick={place}>
                   <Crosshair size={19} />
                   Place here
                 </button>
               )}
-              {driver === "native" &&
-                hand === "camera-unavailable" &&
-                !busy && (
-                  <button className="hand-switch" onClick={() => end(true)}>
-                    {view === "placed" || view === "lost"
-                      ? "Enable hands & rescan floor"
-                      : "Switch camera to track hands"}
-                  </button>
-                )}
-              {(view === "placed" || view === "lost") && (
+              {handTrouble && !busy && (
                 <button
-                  className="reposition"
-                  onClick={() => session.current?.reposition()}
+                  className="hand-switch"
+                  onClick={() => end(driver === "native" ? "camera" : "hands")}
                 >
+                  {driver === "native"
+                    ? "Rescan floor with hand tracking"
+                    : handOnly
+                      ? "Restart hand camera"
+                      : "Open hand camera"}
+                </button>
+              )}
+              {waitingForHand && hand === "searching" && !busy && !intro && (
+                <button className="reposition" onClick={() => end("hands")}>
+                  Try hand camera only
+                </button>
+              )}
+              {(view === "placed" || view === "lost") && (
+                <button className="reposition" onClick={reposition}>
                   <RotateCcw size={14} />
                   Reposition
                 </button>

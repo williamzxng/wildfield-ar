@@ -272,6 +272,7 @@ export class NativeFloorAR implements FloorSession {
         if (session.enabledFeatures?.includes("camera-access")) {
           this.handCamera = new NativeHandCamera(
             renderer,
+            session,
             this.options.overlay,
             this.options.onHandStatus,
           );
@@ -305,7 +306,9 @@ export class NativeFloorAR implements FloorSession {
           creature.userData.pose(now / 1000);
         }
         this.report(status);
-        this.handCamera?.update(now, frame, reference);
+        // A hand pose is relative to the camera. It can be visible before the
+        // room is mapped, or while a close-up hand obscures floor features.
+        this.handCamera?.update(now, frame, viewer);
         renderer.render(scene, camera);
       };
       renderer.setAnimationLoop((now, frame) => {

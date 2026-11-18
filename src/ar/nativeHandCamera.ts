@@ -7,9 +7,14 @@ interface CameraImage {
   height: number;
 }
 
+interface CameraBinding {
+  getCameraImage(camera: CameraImage): WebGLTexture | null;
+}
+
 /** Read the passthrough image inside the XR frame that owns its texture. */
 export class NativeHandCamera {
   private readonly hands: HandOverlay;
+  private readonly cameraTexture = new THREE.ExternalTexture();
   private readonly target = new THREE.WebGLRenderTarget(1, 1, {
     depthBuffer: false,
     stencilBuffer: false,
@@ -38,9 +43,8 @@ export class NativeHandCamera {
     this.material,
   );
   private readonly scene = new THREE.Scene();
-  private reading = false;
+  private readingSince: number | undefined;
   private closed = false;
-  private lost = false;
   private generation = 0;
   private missingSince: number | undefined;
   private imageData?: ImageData;
@@ -48,48 +52,49 @@ export class NativeHandCamera {
 
   constructor(
     private readonly renderer: THREE.WebGLRenderer,
+    private readonly session: XRSession,
     overlay: HTMLElement,
     private readonly report: (status: HandStatus) => void,
   ) {
     this.quad.frustumCulled = false;
     this.scene.add(this.quad);
-    this.hands = new HandOverlay(overlay, report);
+    this.hands = new HandOverlay(overlay, report, () =>
+      this.session.visibilityState === "visible",
+    );
     this.hands.start();
+    this.session.addEventListener("visibilitychange", this.visibility);
   }
 
-  update(now: number, frame: XRFrame, reference: XRReferenceSpace) {
-    if (this.closed) return;
-    const pose =
-      frame.session.visibilityState === "visible" &&
-      frame.getViewerPose(reference);
-    if (!pose) {
-      if (!this.lost) {
-        this.lost = true;
-        this.generation++;
-        this.hands.clear();
-      }
-      this.missingSince = undefined;
-      return;
-    }
-    this.lost = false;
-    const view = pose.views[0] as
-      | (XRView & { camera?: CameraImage })
-      | undefined;
-    const image = view?.camera;
-    if (!image?.width || !image.height) {
-      this.missing(now);
-      return;
-    }
-    if (this.reading || !this.hands.wantsFrame(now)) return;
+  private visibility = () => {
+    // Hidden sessions can stop issuing XR frames altogether. Invalidate in-
+    // flight results and restart the readback deadline on a visible session.
+    this.generation++;
+    this.missingSince = undefined;
+    if (this.readingSince !== undefined) this.readingSince = performance.now();
+    this.hands.clear();
+  };
+
+  update(now: number, frame: XRFrame, viewer: XRReferenceSpace) {
+    if (this.closed || frame.session.visibilityState !== "visible") return;
     try {
-      // Three indexes by the XRCamera attached to the XRView. Its current
-      // TypeScript declaration incorrectly calls this a Three perspective camera.
-      const texture = (
-        this.renderer.xr.getCameraTexture as unknown as (
-          camera: CameraImage,
-        ) => THREE.ExternalTexture | undefined
-      )(image);
-      if (!texture?.sourceTexture) {
+      const view = frame.getViewerPose(viewer)?.views[0] as
+        | (XRView & { camera?: CameraImage })
+        | undefined;
+      const image = view?.camera;
+      if (!image?.width || !image.height) {
+        this.missing(now);
+        return;
+      }
+      if (this.readingSince !== undefined) {
+        if (now - this.readingSince > 3500) this.unavailable();
+        return;
+      }
+      if (!this.hands.wantsFrame(now)) return;
+      // The Three XR manager only updates its cache on frames with a local
+      // world pose. Read this viewer-space frame directly from the XR binding.
+      const binding = this.renderer.xr.getBinding() as unknown as CameraBinding;
+      const nativeTexture = binding.getCameraImage(image);
+      if (!nativeTexture) {
         this.missing(now);
         return;
       }
@@ -111,11 +116,12 @@ export class NativeHandCamera {
       const previousTarget = renderer.getRenderTarget();
       const immersive = renderer.xr.enabled;
       const generation = this.generation;
-      this.reading = true;
+      this.readingSince = now;
       try {
         renderer.xr.enabled = false;
         renderer.setRenderTarget(this.target);
-        this.material.uniforms.cameraImage.value = texture;
+        this.cameraTexture.sourceTexture = nativeTexture;
+        this.material.uniforms.cameraImage.value = this.cameraTexture;
         renderer.render(this.scene, this.camera);
         // Issue the GPU copy while the camera image is valid. Only the small
         // owned output buffer is consumed asynchronously outside this XR frame.
@@ -134,10 +140,11 @@ export class NativeHandCamera {
           })
           .catch(() => this.unavailable())
           .finally(() => {
-            this.reading = false;
+            this.readingSince = undefined;
           });
       } finally {
         this.material.uniforms.cameraImage.value = null;
+        this.cameraTexture.sourceTexture = null;
         renderer.setRenderTarget(previousTarget);
         renderer.xr.enabled = immersive;
       }
@@ -160,6 +167,7 @@ export class NativeHandCamera {
   dispose() {
     if (this.closed) return;
     this.closed = true;
+    this.session.removeEventListener("visibilitychange", this.visibility);
     this.hands.dispose();
     this.target.dispose();
     this.quad.geometry.dispose();

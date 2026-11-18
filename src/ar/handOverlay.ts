@@ -1,201 +1,498 @@
-import { drawLandmarks } from "../components/landmarks";
+import type {
+  HandLandmarker,
+  HandLandmarkerResult,
+  HandLandmarkerOptions,
+} from "@mediapipe/tasks-vision";
+import { RiggedHandRenderer, type HandPoint } from "./riggedHand";
 
 export type HandTrackingStatus =
   | "loading"
   | "searching"
   | "tracked"
-  | "unavailable";
-type Point = { x: number; y: number };
-type Registration = (point: Point) => Point;
+  | "no-frames"
+  | "unavailable"
+  | "render-unavailable";
 type Frame = HTMLCanvasElement | HTMLVideoElement | OffscreenCanvas | ImageData;
+type Registration = (point: HandPoint) => { x: number; y: number };
+type Crop = { x: number; y: number; width: number; height: number };
 type WorkerReply =
   | { type: "ready" }
-  | { type: "error"; reason: string }
-  | { type: "result"; points: Point[] };
+  | { type: "result"; result: HandLandmarkerResult }
+  | { type: "error"; reason: string };
 
-/** A single, end-to-end hand pipeline. Frames are submitted by the active AR
- * driver so inference always sees the same camera and crop as the user. */
+const options: HandLandmarkerOptions = {
+  baseOptions: { modelAssetPath: "/hand_landmarker.task" },
+  runningMode: "VIDEO",
+  numHands: 1,
+  minHandDetectionConfidence: 0.5,
+  minHandPresenceConfidence: 0.5,
+  minTrackingConfidence: 0.5,
+};
+
+function sdkURL() {
+  return new URL(
+    "../../node_modules/@mediapipe/tasks-vision/vision_bundle.mjs",
+    import.meta.url,
+  ).href;
+}
+
+/** The active camera driver supplies upright frames registered to this overlay. */
 export class HandOverlay {
   private readonly canvas = document.createElement("canvas");
+  private renderer?: RiggedHandRenderer;
   private worker?: Worker;
-  private snapshot?: OffscreenCanvas;
-  private context?: OffscreenCanvasRenderingContext2D;
+  private cpu?: HandLandmarker;
+  private usingMain = false;
+  private snapshot?: OffscreenCanvas | HTMLCanvasElement;
+  private context?:
+    | OffscreenCanvasRenderingContext2D
+    | CanvasRenderingContext2D;
   private ready = false;
   private busy = false;
   private disposed = false;
   private epoch = 0;
   private submittedEpoch = 0;
   private submittedTime = -Infinity;
+  private interval = 1000 / 16;
+  private searchIndex = 0;
+  private misses = 0;
+  private focus?: { x: number; y: number };
+  private region: Crop = { x: 0, y: 0, width: 1, height: 1 };
   private inferenceStarted = 0;
   private register?: Registration;
   private lastSeen = -Infinity;
   private expire?: number;
+  private workDeadline?: number;
+  private frameDeadline?: number;
+  private pendingCPUFrame?: number;
   private status?: HandTrackingStatus;
+  private lastImageCheck = -Infinity;
+  private blackSince = -Infinity;
+  private probe?: CanvasRenderingContext2D;
 
   constructor(
     private readonly host: HTMLElement,
     private readonly onStatus?: (status: HandTrackingStatus) => void,
+    private readonly isVisible: () => boolean = () => !document.hidden,
   ) {}
 
   start(): void {
     if (this.disposed || this.status) return;
     this.canvas.setAttribute("aria-hidden", "true");
-    this.canvas.className = "ar-hand-skeleton";
+    this.canvas.className = "ar-hand-model ar-hand-skeleton";
     this.canvas.style.cssText =
       "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1";
     this.host.append(this.canvas);
     this.setStatus("loading");
+    document.addEventListener("visibilitychange", this.visibility);
+    window.addEventListener("resize", this.viewportChanged);
     try {
-      this.snapshot = new OffscreenCanvas(1, 1);
-      const context = this.snapshot.getContext("2d", { alpha: false });
-      if (!context) throw new Error("Cannot capture camera frames");
-      this.context = context;
       const worker = new Worker(new URL("./handWorker.js", import.meta.url), {
         name: "wildfield-hand",
       });
       this.worker = worker;
       worker.onmessage = (event: MessageEvent<WorkerReply>) => {
-        if (this.disposed) return;
+        if (this.disposed || worker !== this.worker) return;
+        clearTimeout(this.workDeadline);
         const reply = event.data;
-        if (reply.type === "ready") {
-          this.ready = true;
-          this.setStatus("searching");
-        } else if (reply.type === "result") {
-          this.busy = false;
-          if (this.submittedEpoch === this.epoch)
-            this.show(reply.points, performance.now() - this.inferenceStarted);
-        } else this.fail();
+        if (reply.type === "ready") this.modelReady();
+        else if (reply.type === "result") this.accept(reply.result);
+        else void this.startMainCPU();
       };
-      worker.onerror = () => this.fail();
-      worker.onmessageerror = () => this.fail();
-      const sdk = new URL(
-        "../../node_modules/@mediapipe/tasks-vision/vision_bundle.mjs",
-        import.meta.url,
+      const useCPU = () => {
+        if (this.worker === worker) void this.startMainCPU();
+      };
+      worker.onerror = useCPU;
+      worker.onmessageerror = useCPU;
+      this.workDeadline = window.setTimeout(
+        () => void this.startMainCPU(),
+        30000,
       );
-      worker.postMessage({ type: "start", sdk: sdk.href });
-      document.addEventListener("visibilitychange", this.visibility);
-      window.addEventListener("resize", this.viewportChanged);
+      worker.postMessage({ type: "start", sdk: sdkURL(), options });
     } catch {
-      this.fail();
+      void this.startMainCPU();
     }
   }
 
+  private async startMainCPU() {
+    if (this.disposed || this.usingMain) return;
+    this.usingMain = true;
+    this.ready = this.busy = false;
+    this.worker?.terminate();
+    this.worker = undefined;
+    clearTimeout(this.frameDeadline);
+    clearTimeout(this.workDeadline);
+    this.clear();
+    this.setStatus("loading");
+    // Phones can expose workers while denying their WebGL context or bitmap
+    // transport. The ordinary DOM-canvas path also works without OffscreenCanvas.
+    this.snapshot = this.context = undefined;
+    this.workDeadline = window.setTimeout(
+      () => this.fail("unavailable"),
+      45000,
+    );
+    try {
+      const sdk = (await import(
+        /* @vite-ignore */ sdkURL()
+      )) as typeof import("@mediapipe/tasks-vision");
+      if (!this.loading()) return;
+      const files = await sdk.FilesetResolver.forVisionTasks("/vision");
+      if (!this.loading()) return;
+      const detector = await sdk.HandLandmarker.createFromOptions(files, {
+        ...options,
+        baseOptions: { ...options.baseOptions, delegate: "CPU" },
+        canvas: document.createElement("canvas"),
+      });
+      if (!this.loading()) {
+        detector.close();
+        return;
+      }
+      clearTimeout(this.workDeadline);
+      this.cpu = detector;
+      this.interval = 100;
+      this.modelReady();
+    } catch {
+      this.fail("unavailable");
+    }
+  }
+
+  private loading() {
+    return !this.disposed && this.status === "loading";
+  }
+
+  private modelReady() {
+    this.ready = true;
+    this.setStatus("searching");
+    this.armFrameDeadline();
+  }
+
+  private armFrameDeadline() {
+    clearTimeout(this.frameDeadline);
+    this.frameDeadline = window.setTimeout(() => {
+      if (this.disposed || !this.ready || !this.isVisible()) return;
+      this.clear();
+      this.setStatus("no-frames");
+    }, 4000);
+  }
+
   wantsFrame(time: number): boolean {
-    // Cap CPU/GPU contention with world tracking, and never queue old frames.
     return (
       this.ready &&
       !this.disposed &&
       !this.busy &&
-      !document.hidden &&
-      time - this.submittedTime >= 1000 / 16
+      this.isVisible() &&
+      time - this.submittedTime >= this.interval
     );
   }
 
-  submit(frame: Frame, time: number, register?: Registration): void {
-    if (
-      !this.wantsFrame(time) ||
-      !this.worker ||
-      !this.snapshot ||
-      !this.context
-    )
-      return;
-    const width = "videoWidth" in frame ? frame.videoWidth : frame.width;
-    const height = "videoHeight" in frame ? frame.videoHeight : frame.height;
-    if (!width || !height) return;
+  submit(
+    frame: Frame,
+    time: number,
+    register?: Registration,
+    crop?: Crop,
+  ): void {
+    if (!this.wantsFrame(time)) return;
+    const fullWidth = "videoWidth" in frame ? frame.videoWidth : frame.width;
+    const fullHeight =
+      "videoHeight" in frame ? frame.videoHeight : frame.height;
+    if (!fullWidth || !fullHeight) return;
     this.busy = true;
     this.submittedTime = time;
     this.inferenceStarted = performance.now();
     this.submittedEpoch = this.epoch;
     this.register = register;
     try {
+      const visible = crop ?? {
+        x: 0,
+        y: 0,
+        width: fullWidth,
+        height: fullHeight,
+      };
+      const area = this.searchArea(visible.width, visible.height);
+      this.region = {
+        x: area.x / visible.width,
+        y: area.y / visible.height,
+        width: area.width / visible.width,
+        height: area.height / visible.height,
+      };
+      const x = Math.round(visible.x + area.x);
+      const y = Math.round(visible.y + area.y);
+      const { width, height } = area;
+      let input: HTMLCanvasElement | OffscreenCanvas | ImageData;
       if (frame instanceof ImageData) {
-        // ImageData is supplied by the native camera driver at inference size.
-        this.resizeSnapshot(width, height);
-        this.context.putImageData(frame, 0, 0);
+        if (
+          x === 0 &&
+          y === 0 &&
+          width === frame.width &&
+          height === frame.height
+        )
+          input = frame;
+        else {
+          input = new ImageData(width, height);
+          for (let row = 0; row < height; row++) {
+            const offset = ((row + y) * frame.width + x) * 4;
+            input.data.set(
+              frame.data.subarray(offset, offset + width * 4),
+              row * width * 4,
+            );
+          }
+        }
       } else {
         const scale = Math.min(1, 640 / Math.max(width, height));
-        this.resizeSnapshot(
+        const snapshot = this.resizeSnapshot(
           Math.max(1, Math.round(width * scale)),
           Math.max(1, Math.round(height * scale)),
         );
-        // Snapshot synchronously, before Three draws the creature into XR8's
-        // camera framebuffer. Only the independent bitmap crosses threads.
-        this.context.drawImage(
+        // Copy before the floor renderer paints over its camera framebuffer.
+        this.context!.drawImage(
           frame,
+          x,
+          y,
+          width,
+          height,
           0,
           0,
-          this.snapshot.width,
-          this.snapshot.height,
+          snapshot.width,
+          snapshot.height,
         );
+        input = snapshot;
       }
-      const bitmap = this.snapshot.transferToImageBitmap();
-      try {
-        this.worker.postMessage({ type: "frame", bitmap, time }, [bitmap]);
-      } catch (error) {
-        bitmap.close();
-        throw error;
+      const now = performance.now();
+      if (this.status !== "tracked" && now - this.lastImageCheck >= 850) {
+        this.lastImageCheck = now;
+        const lit = this.hasImage(input);
+        if (lit) this.blackSince = -Infinity;
+        else if (!Number.isFinite(this.blackSince)) this.blackSince = now;
+      }
+      const dark =
+        now - this.blackSince > 2300 && Number.isFinite(this.blackSince);
+      if (dark) this.setStatus("no-frames");
+      else if (this.status === "no-frames") this.setStatus("searching");
+      this.armFrameDeadline();
+
+      if (this.worker) {
+        let pixels: ImageData | ImageBitmap;
+        let transfers: Transferable[];
+        if ("transferToImageBitmap" in input) {
+          pixels = input.transferToImageBitmap();
+          transfers = [pixels];
+        } else {
+          // The WebXR driver reuses its readback buffer next frame. Transfer
+          // our own copy, bypassing the RGBA -> bitmap -> texture round trip.
+          pixels =
+            input instanceof ImageData
+              ? input === frame
+                ? new ImageData(
+                    new Uint8ClampedArray(input.data),
+                    input.width,
+                    input.height,
+                  )
+                : input
+              : this.context!.getImageData(0, 0, input.width, input.height);
+          transfers = [pixels.data.buffer as ArrayBuffer];
+        }
+        try {
+          this.worker.postMessage({ type: "frame", pixels, time }, transfers);
+        } catch (error) {
+          if ("close" in pixels) pixels.close();
+          throw error;
+        }
+        this.workDeadline = window.setTimeout(
+          () => void this.startMainCPU(),
+          5000,
+        );
+      } else if (this.cpu) {
+        // A single deferred frame keeps the synchronous CPU inference outside
+        // the XR render callback; drop new camera frames until this one finishes.
+        const frameForCPU =
+          input instanceof ImageData
+            ? new ImageData(
+                new Uint8ClampedArray(input.data),
+                input.width,
+                input.height,
+              )
+            : input;
+        this.pendingCPUFrame = window.setTimeout(() => {
+          if (!this.cpu || this.disposed) return;
+          try {
+            this.accept(this.cpu.detectForVideo(frameForCPU, time));
+          } catch {
+            this.fail("unavailable");
+          }
+        }, 0);
       }
     } catch {
-      this.fail();
+      if (this.usingMain) this.fail("unavailable");
+      else void this.startMainCPU();
     }
   }
 
-  private resizeSnapshot(width: number, height: number): void {
-    const snapshot = this.snapshot!;
-    if (snapshot.width !== width || snapshot.height !== height) {
-      snapshot.width = width;
-      snapshot.height = height;
+  private resizeSnapshot(width: number, height: number) {
+    if (!this.snapshot) {
+      this.snapshot =
+        !this.usingMain && typeof OffscreenCanvas !== "undefined"
+          ? new OffscreenCanvas(width, height)
+          : document.createElement("canvas");
+      const ctx = this.snapshot.getContext("2d", { alpha: false });
+      if (!ctx) throw new Error("Cannot capture camera frames");
+      this.context = ctx;
     }
+    if (this.snapshot.width !== width || this.snapshot.height !== height) {
+      this.snapshot.width = width;
+      this.snapshot.height = height;
+    }
+    return this.snapshot;
   }
 
-  private show(points: Point[], inferenceMs: number): void {
-    const mapped = this.register ? points.map(this.register) : points;
+  private searchArea(w: number, h: number): Crop {
+    const width = Math.max(1, Math.round(w)),
+      height = Math.max(1, Math.round(h));
+    if (!this.searchIndex) return { x: 0, y: 0, width, height };
+    // The palm detector works on a square input. A full, tall phone frame
+    // shrinks a hand against the floor to a few detector pixels. Search
+    // overlapping square regions, then follow a detected hand in that crop.
+    const centers = [
+      [0.5, 0.5],
+      [0.8, 0.86],
+      [0.2, 0.14],
+      [0.2, 0.86],
+      [0.8, 0.14],
+    ];
+    const [cx, cy] = this.focus
+      ? [this.focus.x, this.focus.y]
+      : centers[this.searchIndex - 1];
+    const side = Math.max(1, Math.round(Math.min(width, height) * 0.81));
+    return {
+      x: Math.round(Math.max(0, Math.min(width - side, width * cx - side / 2))),
+      y: Math.round(
+        Math.max(0, Math.min(height - side, height * cy - side / 2)),
+      ),
+      width: side,
+      height: side,
+    };
+  }
+
+  private hasImage(input: HTMLCanvasElement | OffscreenCanvas | ImageData) {
+    let rgba: Uint8ClampedArray;
+    if (input instanceof ImageData) rgba = input.data;
+    else {
+      if (!this.probe) {
+        const small = document.createElement("canvas");
+        small.width = small.height = 12;
+        this.probe =
+          small.getContext("2d", { willReadFrequently: true }) ?? undefined;
+      }
+      if (!this.probe) return true;
+      this.probe.drawImage(input, 0, 0, 12, 12);
+      rgba = this.probe.getImageData(0, 0, 12, 12).data;
+    }
+    const stride = Math.max(1, Math.floor(rgba.length / (144 * 4))) * 4;
+    for (let i = 0; i < rgba.length; i += stride) {
+      if (rgba[i] > 8 || rgba[i + 1] > 8 || rgba[i + 2] > 8) return true;
+    }
+    return false;
+  }
+
+  private accept(result: HandLandmarkerResult) {
+    this.busy = false;
+    if (this.submittedEpoch !== this.epoch || this.disposed) return;
+    const now = performance.now();
+    const elapsed = now - this.inferenceStarted;
+    this.interval = this.usingMain
+      ? Math.max(100, Math.min(500, elapsed * 3))
+      : Math.max(1000 / 16, Math.min(190, elapsed));
+    const points = result.landmarks[0];
     if (
-      mapped.length !== 21 ||
-      !mapped.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y))
+      points?.length !== 21 ||
+      !points.every(
+        (p) =>
+          Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z),
+      )
     ) {
-      if (performance.now() - this.lastSeen > 140) this.clear();
+      this.misses++;
+      if (this.misses >= (this.searchIndex ? 2 : 3)) {
+        this.searchIndex = (this.searchIndex + 1) % 6;
+        this.focus = undefined;
+        this.misses = 0;
+      }
+      if (now - this.lastSeen > 160) this.hide();
       return;
     }
-    this.lastSeen = performance.now();
-    drawLandmarks(this.canvas, mapped, false);
+    this.misses = 0;
+    const region = this.region;
+    const visible = points.map((p) => ({
+      x: region.x + p.x * region.width,
+      y: region.y + p.y * region.height,
+      z: p.z * region.width,
+    }));
+    if (this.searchIndex) {
+      const boundsX = visible.map((p) => p.x),
+        boundsY = visible.map((p) => p.y);
+      this.focus = {
+        x: (Math.min(...boundsX) + Math.max(...boundsX)) / 2,
+        y: (Math.min(...boundsY) + Math.max(...boundsY)) / 2,
+      };
+    }
+    const mapped = this.register
+      ? visible.map((p) => ({ ...p, ...this.register!(p) }))
+      : visible;
+    try {
+      this.renderer ??= new RiggedHandRenderer(this.canvas);
+      this.renderer.show(
+        mapped,
+        result.worldLandmarks[0],
+        result.handedness[0]?.[0]?.categoryName,
+      );
+    } catch {
+      this.fail("render-unavailable");
+      return;
+    }
+    this.lastSeen = now;
+    this.blackSince = -Infinity;
     this.setStatus("tracked");
     clearTimeout(this.expire);
-    // A slow inference should not flash a continuously visible hand off.
-    // Permit a result already in flight to redraw after a missed deadline.
-    const staleAfterMs = Math.min(1200, Math.max(350, 3 * inferenceMs));
-    this.expire = window.setTimeout(() => this.hide(), staleAfterMs);
+    this.expire = window.setTimeout(
+      () => this.hide(),
+      Math.min(1200, Math.max(350, 3 * elapsed)),
+    );
   }
 
   clear(): void {
     this.epoch++;
+    this.searchIndex = this.misses = 0;
+    this.focus = undefined;
     this.hide();
   }
 
   private hide(): void {
     clearTimeout(this.expire);
     if (this.status === "tracked") {
-      drawLandmarks(this.canvas, [], false);
+      this.renderer?.clear();
       this.setStatus("searching");
     }
     this.lastSeen = -Infinity;
   }
 
   private visibility = () => {
-    if (document.hidden) this.clear();
+    if (!this.isVisible()) this.clear();
+    else if (this.ready) this.armFrameDeadline();
   };
   private viewportChanged = () => this.clear();
 
-  private fail(): void {
+  private fail(status: "unavailable" | "render-unavailable") {
     if (this.disposed) return;
     this.clear();
     this.ready = this.busy = false;
+    clearTimeout(this.workDeadline);
+    clearTimeout(this.frameDeadline);
     this.worker?.terminate();
     this.worker = undefined;
-    this.setStatus("unavailable");
+    this.cpu?.close();
+    this.cpu = undefined;
+    this.setStatus(status);
   }
 
-  private setStatus(status: HandTrackingStatus): void {
+  private setStatus(status: HandTrackingStatus) {
     if (status === this.status || this.disposed) return;
     this.status = status;
     this.onStatus?.(status);
@@ -203,13 +500,16 @@ export class HandOverlay {
 
   dispose(): void {
     this.disposed = true;
+    clearTimeout(this.pendingCPUFrame);
     clearTimeout(this.expire);
+    clearTimeout(this.frameDeadline);
+    clearTimeout(this.workDeadline);
     document.removeEventListener("visibilitychange", this.visibility);
     window.removeEventListener("resize", this.viewportChanged);
     this.worker?.terminate();
-    this.worker = undefined;
-    this.snapshot = undefined;
-    this.context = undefined;
+    this.cpu?.close();
+    this.renderer?.dispose();
+    this.snapshot = this.context = undefined;
     this.canvas.remove();
   }
 }
