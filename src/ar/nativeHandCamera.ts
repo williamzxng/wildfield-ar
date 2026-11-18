@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { HandOverlay } from "./handOverlay";
 import type { HandStatus } from "./types";
+import type { CatchWorld } from "./catchGesture";
 
 interface CameraImage {
   width: number;
@@ -57,6 +58,7 @@ export class NativeHandCamera {
     private readonly session: XRSession,
     overlay: HTMLElement,
     private readonly report: (status: HandStatus) => void,
+    world?: CatchWorld,
   ) {
     this.quad.frustumCulled = false;
     this.scene.add(this.quad);
@@ -65,18 +67,23 @@ export class NativeHandCamera {
       report,
       () => this.session.visibilityState === "visible",
       this.session,
+      world,
     );
     this.hands.start();
     this.session.addEventListener("visibilitychange", this.visibility);
   }
 
   private visibility = () => {
+    this.clear();
+  };
+
+  clear() {
     // Hidden sessions can stop issuing XR frames altogether. Invalidate in-
     // flight results and restart the readback deadline on a visible session.
     this.generation++;
     if (this.readingSince !== undefined) this.readingSince = performance.now();
     this.hands.clear();
-  };
+  }
 
   update(now: number, frame: XRFrame, viewer: XRReferenceSpace) {
     if (this.closed || frame.session.visibilityState !== "visible") return;

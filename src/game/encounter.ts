@@ -56,7 +56,11 @@ export function captureChance(
 }
 
 // Screen coordinates are fractions of the camera view. Time is monotonic milliseconds.
-export function readGesture(history: Sample[], sensitivity = 1) {
+export function readGesture(
+  history: Sample[],
+  sensitivity = 1,
+  maxPairGapMs = 300,
+) {
   const release = history.at(-1);
   if (!release || history.length < 2) return null;
   // Pointer-up and pinch-open often repeat the last moving sample. On slower devices
@@ -71,7 +75,7 @@ export function readGesture(history: Sample[], sensitivity = 1) {
   const last = history[end];
   if (release.t - last.t > 200 || end === 0) return null;
   const recent = history.slice(0, end + 1).filter((p) => last.t - p.t <= 190);
-  if (recent.length < 2 && last.t - history[end - 1].t <= 300)
+  if (recent.length < 2 && last.t - history[end - 1].t <= maxPairGapMs)
     recent.unshift(history[end - 1]);
   if (recent.length < 2) return null;
   const first = recent[0];
@@ -103,7 +107,10 @@ export function readGesture(history: Sample[], sensitivity = 1) {
     vy = ty / tt;
   const speed = Math.hypot(vx, vy) * clamp(sensitivity, 0.35, 2.5);
   const distance = Math.hypot(last.x - first.x, last.y - first.y);
-  if (speed < throwThresholds.minimumSpeed || distance < throwThresholds.minimumTravel)
+  if (
+    speed < throwThresholds.minimumSpeed ||
+    distance < throwThresholds.minimumTravel
+  )
     return null;
   const angle = (last.angle ?? 0) - (first.angle ?? 0);
   const twist = Math.atan2(Math.sin(angle), Math.cos(angle));

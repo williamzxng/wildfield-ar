@@ -1,4 +1,4 @@
-import { clamp } from "../game/encounter";
+import { clamp, type BallKind } from "../game/encounter";
 import { pinchSettings } from "../input/hand";
 import type { HandPose } from "./handMotion";
 import type { HandPoint } from "./riggedHand";
@@ -8,9 +8,14 @@ export interface HandBallView {
   y: number;
   radiusPx: number;
   held: boolean;
+  kind?: BallKind;
 }
 
-function grip(image: readonly HandPoint[], width: number, height: number) {
+export function grip(
+  image: readonly HandPoint[],
+  width: number,
+  height: number,
+) {
   if (image.length !== 21 || width <= 0 || height <= 0) return;
   const distance = (a: number, b: number) =>
     Math.hypot(
@@ -25,7 +30,7 @@ function grip(image: readonly HandPoint[], width: number, height: number) {
     return { palm, x, y, gap };
 }
 
-function metricGap(world?: readonly HandPoint[]) {
+export function metricPinchGap(world?: readonly HandPoint[]) {
   if (world?.length !== 21) return;
   const distance = (a: number, b: number) =>
     Math.hypot(
@@ -36,6 +41,17 @@ function metricGap(world?: readonly HandPoint[]) {
   const palm = Math.max(distance(0, 9), distance(5, 17));
   const ratio = distance(4, 8) / palm;
   if (palm >= 0.008 && Number.isFinite(ratio)) return ratio;
+}
+
+export function pinchPosture(gap: number, depth?: number) {
+  const close = pinchSettings.closeFractionOfPalm;
+  if (
+    gap > close + pinchSettings.releaseHysteresis ||
+    (depth !== undefined && depth > 0.7)
+  )
+    return "open";
+  if (gap < close && (depth === undefined || depth < 0.48)) return "closed";
+  return "between";
 }
 
 /** The unheld capsule floats in view space. Only camera measurements may
@@ -65,12 +81,8 @@ export class HandBall {
       this.votes = 0;
       return wasHeld !== this.held;
     }
-    const depthGap = metricGap(pose.world);
-    const close = pinchSettings.closeFractionOfPalm;
-    const change = this.pinching
-      ? measured.gap > close + pinchSettings.releaseHysteresis ||
-        (depthGap !== undefined && depthGap > 0.7)
-      : measured.gap < close && (depthGap === undefined || depthGap < 0.48);
+    const posture = pinchPosture(measured.gap, metricPinchGap(pose.world));
+    const change = posture === (this.pinching ? "open" : "closed");
     this.votes = change ? this.votes + 1 : 0;
     if (this.votes < pinchSettings.confirmationFrames)
       return wasHeld !== this.held;

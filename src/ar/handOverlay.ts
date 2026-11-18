@@ -6,6 +6,7 @@ import type {
 import { RiggedHandRenderer, type HandPoint } from "./riggedHand";
 import { HandMotion, maxHandGapMs, type HandPose } from "./handMotion";
 import { HandBall } from "./handBall";
+import { CatchGesture, type CatchWorld } from "./catchGesture";
 
 export type HandTrackingStatus =
   | "loading"
@@ -61,7 +62,8 @@ export class HandOverlay {
   private readonly canvas = document.createElement("canvas");
   private renderer?: RiggedHandRenderer;
   private readonly motion = new HandMotion();
-  private readonly ball = new HandBall();
+  private readonly ball: HandBall | CatchGesture;
+  private readonly sharedARScene: boolean;
   private displayFrame?: number;
   private worker?: Worker;
   private cpu?: HandLandmarker;
@@ -122,7 +124,11 @@ export class HandOverlay {
     private readonly onStatus?: (status: HandTrackingStatus) => void,
     private readonly isVisible: () => boolean = () => !document.hidden,
     private readonly displayClock: AnimationFrameProvider = window,
-  ) {}
+    world?: CatchWorld,
+  ) {
+    this.sharedARScene = !!world;
+    this.ball = world ? new CatchGesture(world) : new HandBall();
+  }
 
   start(): void {
     if (this.disposed || this.status) return;
@@ -689,6 +695,7 @@ export class HandOverlay {
       pose,
       this.canvas.clientWidth,
       this.canvas.clientHeight,
+      this.submittedTime,
     );
     const snap = this.motion.observe(pose, this.submittedTime, now);
     if (snap && !this.draw(snap)) return;
@@ -706,7 +713,7 @@ export class HandOverlay {
 
   private draw(pose: HandPose) {
     try {
-      this.renderer ??= new RiggedHandRenderer(this.canvas);
+      this.renderer ??= new RiggedHandRenderer(this.canvas, this.sharedARScene);
       const view = this.ball.present(
         pose.image,
         this.canvas.clientWidth,
@@ -714,8 +721,9 @@ export class HandOverlay {
       );
       if (this.renderer.show(pose.image, pose.world, pose.handedness, view))
         this.diagnostics.draws++;
-      if (view.held !== this.diagnostics.ballHeld) {
-        this.diagnostics.ballHeld = view.held;
+      const held = view?.held ?? false;
+      if (held !== this.diagnostics.ballHeld) {
+        this.diagnostics.ballHeld = held;
         this.report(true);
       }
       return true;
@@ -727,14 +735,17 @@ export class HandOverlay {
 
   private showFloatingBall() {
     try {
-      this.renderer ??= new RiggedHandRenderer(this.canvas);
-      this.renderer.showBall(
-        this.ball.present(
-          undefined,
-          this.canvas.clientWidth,
-          this.canvas.clientHeight,
-        ),
+      const view = this.ball.present(
+        undefined,
+        this.canvas.clientWidth,
+        this.canvas.clientHeight,
       );
+      if (!view) {
+        this.renderer?.clear();
+        return true;
+      }
+      this.renderer ??= new RiggedHandRenderer(this.canvas, this.sharedARScene);
+      this.renderer.showBall(view);
       return true;
     } catch {
       this.fail("render-unavailable");
@@ -818,6 +829,7 @@ export class HandOverlay {
   dispose(): void {
     this.disposed = true;
     this.stopMotion();
+    this.ball.lose();
     clearTimeout(this.pendingCPUFrame);
     clearTimeout(this.expire);
     clearTimeout(this.frameDeadline);

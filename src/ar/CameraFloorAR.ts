@@ -1,9 +1,6 @@
 import * as THREE from "three";
-import {
-  addCreatureLights,
-  createFloorCreature,
-  disposeScene,
-} from "./creature";
+import { addCreatureLights, disposeScene } from "./creature";
+import { FloorCatch } from "./floorCatch";
 import { observedFloor, type WorldHit, type WorldPoint } from "./observedFloor";
 import { StableFloorTarget } from "./StableFloorTarget";
 import { HandOverlay } from "./handOverlay";
@@ -140,7 +137,7 @@ export class CameraFloorAR implements FloorSession {
   private camera = new THREE.PerspectiveCamera();
   private renderer?: THREE.WebGLRenderer;
   private hands?: HandOverlay;
-  private creature?: THREE.Group;
+  private encounter?: FloorCatch;
   private reticle?: THREE.Mesh;
   private modules: Pipeline[] = [];
   private resize?: ResizeObserver;
@@ -196,8 +193,7 @@ export class CameraFloorAR implements FloorSession {
               );
             this.renderer = new THREE.WebGLRenderer({ canvas, context: GLctx });
             this.renderer.autoClear = false;
-            this.creature = createFloorCreature();
-            this.creature.visible = false;
+            this.encounter = new FloorCatch(this.options.onEncounter);
             const ring = new THREE.RingGeometry(0.092, 0.101, 56);
             ring.rotateX(-Math.PI / 2);
             this.reticle = new THREE.Mesh(
@@ -208,16 +204,9 @@ export class CameraFloorAR implements FloorSession {
               }),
             );
             this.reticle.visible = false;
-            this.scene.add(this.creature, this.reticle);
+            this.scene.add(this.encounter.root, this.reticle);
             addCreatureLights(this.scene);
             this.updateProjection(true);
-            if (this.options.onHandStatus) {
-              this.hands = new HandOverlay(
-                this.options.overlay,
-                this.options.onHandStatus,
-              );
-              this.hands.start();
-            }
             this.started = true;
             this.rejectStart = undefined;
             this.setStatus("scanning");
@@ -235,14 +224,19 @@ export class CameraFloorAR implements FloorSession {
           // GlTextureRenderer ran first. The canvas contains the same upright
           // camera crop the user sees, before our model and reticle are drawn.
           const now = performance.now();
-          if (this.hands?.wantsFrame(now)) this.hands.submit(this.canvas, now);
-          if (!(this.creature?.visible || this.reticle?.visible)) return;
+          if (this.status === "placed" && this.hands?.wantsFrame(now))
+            this.hands.submit(this.canvas, now);
+          if (!(this.encounter?.root.visible || this.reticle?.visible)) return;
           renderer.resetState();
           renderer.clearDepth();
           renderer.render(this.scene, this.camera);
           renderer.resetState();
         },
-        onPaused: () => this.hands?.clear(),
+        onPaused: () => {
+          this.hands?.clear();
+          this.encounter?.pause();
+          if (this.placed) this.setStatus("lost");
+        },
         onException: (cause) => this.fail(cameraError(cause)),
         onCameraStatusChange: ({ status }) => {
           if (status === "failed")
@@ -314,14 +308,16 @@ export class CameraFloorAR implements FloorSession {
   }
 
   private update(reality?: Reality): void {
-    if (this.closed || !this.creature || !this.reticle || !this.engine) return;
+    if (this.closed || !this.encounter || !this.reticle || !this.engine) return;
     if (
       !reality ||
       reality.trackingStatus !== "NORMAL" ||
       reality.intrinsics?.length !== 16
     ) {
       this.floor.reset();
-      this.reticle.visible = this.creature.visible = false;
+      this.reticle.visible = false;
+      if (this.status === "placed") this.hands?.clear();
+      this.encounter.pause();
       this.setStatus(this.placed ? "lost" : "scanning");
       return;
     }
@@ -334,8 +330,12 @@ export class CameraFloorAR implements FloorSession {
     this.camera.updateMatrixWorld(true);
     const now = performance.now();
     if (this.placed) {
-      this.creature.visible = true;
-      this.creature.userData.pose(now / 1000);
+      this.encounter.update(
+        this.camera,
+        now,
+        this.options.overlay.clientWidth,
+        this.options.overlay.clientHeight,
+      );
       this.setStatus("placed");
       return;
     }
@@ -373,24 +373,45 @@ export class CameraFloorAR implements FloorSession {
       this.closed ||
       this.status !== "ready" ||
       !target ||
-      !this.creature ||
+      !this.encounter ||
       !this.reticle
     )
       return;
-    this.creature.position.copy(target);
+    this.encounter.root.position.copy(target);
     const toward = this.camera.position.clone().sub(target);
-    this.creature.rotation.y = Math.atan2(toward.x, toward.z);
-    this.placed = this.creature.visible = true;
+    this.encounter.root.rotation.y = Math.atan2(toward.x, toward.z);
+    this.placed = true;
+    this.encounter.update(
+      this.camera,
+      performance.now(),
+      this.options.overlay.clientWidth,
+      this.options.overlay.clientHeight,
+    );
+    if (!this.hands && this.options.onHandStatus) {
+      this.hands = new HandOverlay(
+        this.options.overlay,
+        this.options.onHandStatus,
+        undefined,
+        undefined,
+        this.encounter,
+      );
+      this.hands.start();
+    }
     this.reticle.visible = false;
     this.floor.reset();
     this.setStatus("placed");
   }
 
   reposition(): void {
-    if (this.closed || !this.creature || !this.reticle) return;
-    this.placed = this.creature.visible = this.reticle.visible = false;
+    if (this.closed || !this.encounter || !this.reticle) return;
+    this.placed = this.reticle.visible = false;
+    this.hands?.clear();
+    this.encounter.reset();
     this.floor.reset();
     this.setStatus("scanning");
+  }
+  restartEncounter() {
+    this.encounter?.restart();
   }
 
   async stop(): Promise<void> {

@@ -19,6 +19,7 @@ import type {
   FloorStatus,
   HandStatus,
 } from "./ar/types";
+import type { BallKind, Phase } from "./game/encounter";
 import "./floor-view.css";
 
 type View = "idle" | "starting" | "ending" | "error" | "hands" | FloorStatus;
@@ -33,6 +34,39 @@ const handLabels: Record<HandStatus, string> = {
   "render-unavailable": "3D hand unavailable",
   unavailable: "Hand tracker unavailable",
 };
+
+const ballNames: Record<BallKind, string> = {
+  standard: "Standard",
+  advanced: "Advanced",
+  premium: "Premium",
+};
+
+function catchMessage(phase: Phase, kind: BallKind, shake: number) {
+  switch (phase) {
+    case "held":
+      return (
+        ballNames[kind] + " ball. Flick toward Mossprout and open your fingers."
+      );
+    case "thrown":
+      return "Ball in flight";
+    case "missed":
+      return "Missed! Pick up another ball.";
+    case "impact":
+      return "A hit!";
+    case "absorbing":
+      return "Mossprout is inside!";
+    case "landing":
+      return "Watch the ball…";
+    case "shaking":
+      return "Shake " + shake + " of 3…";
+    case "success":
+      return "Mossprout caught!";
+    case "escaped":
+      return "Mossprout broke free!";
+    default:
+      return "Pinch one of the three balls on the ground.";
+  }
+}
 
 function startError(cause: unknown) {
   if (cause instanceof DOMException) {
@@ -58,6 +92,15 @@ export default function App() {
   const [supported, setSupported] = useState<boolean | null>(null);
   const [message, setMessage] = useState("");
   const [hand, setHand] = useState<HandStatus>("loading");
+  const [encounter, setEncounter] = useState<{
+    phase: Phase;
+    kind: BallKind;
+    shake: number;
+  }>({
+    phase: "ready",
+    kind: "standard",
+    shake: 0,
+  });
   const [waitingHint, setWaitingHint] = useState(false);
   const [waitingForHand, setWaitingForHand] = useState(false);
 
@@ -107,10 +150,10 @@ export default function App() {
   }, [view]);
   useEffect(() => {
     setWaitingForHand(false);
-    if (hand !== "searching" || driver === "hands") return;
+    if (hand !== "searching" || view !== "placed") return;
     const timer = setTimeout(() => setWaitingForHand(true), 10000);
     return () => clearTimeout(timer);
-  }, [hand, driver]);
+  }, [hand, view]);
 
   function end(next?: Driver) {
     const current = session.current;
@@ -140,6 +183,7 @@ export default function App() {
     const id = ++generation.current;
     setMessage("");
     setHand("loading");
+    setEncounter({ phase: "ready", kind: "standard", shake: 0 });
     setDriver(method);
     setView("starting");
     const fail = (reason: string) => {
@@ -160,6 +204,9 @@ export default function App() {
       },
       onHandStatus: (status) => {
         if (id === generation.current) setHand(status);
+      },
+      onEncounter: (phase, kind, shake) => {
+        if (id === generation.current) setEncounter({ phase, kind, shake });
       },
       onEnd: () => {
         if (id !== generation.current || !started) return;
@@ -201,6 +248,7 @@ export default function App() {
   const intro = view === "idle" || view === "error";
   const busy = view === "starting" || view === "ending";
   const handOnly = driver === "hands";
+  const showHand = handOnly || view === "placed";
   const handTrouble =
     hand === "no-frames" ||
     hand === "camera-unavailable" ||
@@ -220,6 +268,8 @@ export default function App() {
       data-floor-state={view}
       data-floor-driver={driver}
       data-hand-state={intro || busy ? undefined : hand}
+      data-encounter={view === "placed" ? encounter.phase : undefined}
+      data-ball-kind={view === "placed" ? encounter.kind : undefined}
     >
       <div
         ref={host}
@@ -237,27 +287,22 @@ export default function App() {
             </div>
             <img
               className="welcome-sprite"
-              src="/field-glove.webp?v=3"
-              alt="Soft light-blue articulated glove with a short wrist cuff"
+              src="/mossprout.png"
+              alt="Mossprout"
             />
             <div className="launch-copy">
               <h1>Wildfield AR</h1>
               <p>
-                Pinch the floating ball to pick it up. Open your fingers to let
-                go.
+                Place Mossprout on your floor. Pick up a ball, then flick and
+                release to catch it.
               </p>
               {message && (
                 <p className="floor-error" role="alert">
                   {message}
                 </p>
               )}
-              <button className="start-ar" onClick={() => start("hands")}>
-                <Hand size={21} />
-                Track my hand
-                <ArrowUpRight size={18} />
-              </button>
               <button
-                className="floor-launch"
+                className="start-ar"
                 disabled={supported === null}
                 onClick={() =>
                   start(
@@ -269,8 +314,13 @@ export default function App() {
                   )
                 }
               >
-                <ScanLine size={17} />
+                <ScanLine size={21} />
                 Place Mossprout
+                <ArrowUpRight size={18} />
+              </button>
+              <button className="floor-launch" onClick={() => start("hands")}>
+                <Hand size={17} />
+                Track my hand
               </button>
               <div>
                 <a
@@ -291,7 +341,7 @@ export default function App() {
                   <Leaf size={16} /> Mossprout
                 </div>
               )}
-              {view !== "ending" && (
+              {showHand && view !== "ending" && (
                 <HandTrackingDetails
                   root={overlay}
                   label={handLabels[hand]}
@@ -330,7 +380,11 @@ export default function App() {
                           ? "Tracking paused. Point back at the same patch of floor."
                           : view === "ready"
                             ? "Floor found"
-                            : "Mossprout placed"}
+                            : catchMessage(
+                                encounter.phase,
+                                encounter.kind,
+                                encounter.shake,
+                              )}
                 </div>
               )}
               {view === "hands" && hand === "searching" && (
@@ -339,7 +393,7 @@ export default function App() {
                   fingertips.
                 </div>
               )}
-              {handTrouble && !busy && (
+              {showHand && handTrouble && !busy && (
                 <div className="floor-status hand-help">
                   {hand === "no-frames"
                     ? "The tracker stopped receiving camera frames."
@@ -356,7 +410,7 @@ export default function App() {
                   Place here
                 </button>
               )}
-              {handTrouble && !busy && (
+              {showHand && handTrouble && !busy && (
                 <button
                   className="hand-switch"
                   onClick={() => end(driver === "native" ? "camera" : "hands")}
@@ -371,6 +425,18 @@ export default function App() {
               {waitingForHand && hand === "searching" && !busy && !intro && (
                 <button className="reposition" onClick={() => end("hands")}>
                   Try hand camera only
+                </button>
+              )}
+              {view === "placed" && encounter.phase === "success" && (
+                <button
+                  className="place-button"
+                  onClick={() => {
+                    const current = session.current;
+                    if (current && "restartEncounter" in current)
+                      current.restartEncounter?.();
+                  }}
+                >
+                  Catch another
                 </button>
               )}
               {(view === "placed" || view === "lost") && (

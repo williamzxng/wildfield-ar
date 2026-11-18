@@ -200,13 +200,6 @@
   font-size: 13px;
   line-height: 1.45;
 }
-.floor-app[data-floor-state="placed"] .floor-status:not(.hand-help) {
-  position: absolute;
-  clip-path: inset(50%);
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-}
 .reposition {
   padding: 8px 14px;
   min-height: 40px;

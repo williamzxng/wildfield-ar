@@ -1,13 +1,13 @@
 # Wildfield AR
 
-Use your hand to pick up a floating capture ball, or place Mossprout on the floor and play with the ball in the same scene. Both modes use the phone's rear camera.
+Place Mossprout on the floor, pinch one of three capture balls, and flick it toward the creature. The rear camera tracks the floor and your hand in the same encounter.
 
 ## Try it on Android
 
-1. Open [Wildfield AR](https://wildfield-ar.fengzeng256869.chatgpt.site) directly in Chrome. Tap **Track my hand** and allow camera access. This opens the hand camera directly.
-2. Start with your wrist and fingertips in view. Bring your thumb and index finger to the floating ball and pinch. The status changes to **Ball in hand**. Move it around, then open your fingers to leave it there. The ball stays within reach in the camera view when you take your hand out of frame.
-3. To include the creature, end the hand camera and tap **Place Mossprout**. Aim at a well-lit, textured patch of floor and move the phone slowly from side to side. Tap **Place here** when the ring appears. Hand tracking runs alongside placement.
-4. Tap **Reposition** to choose a new spot or **End AR** to close the camera. Placement lasts for the current session.
+1. Open [Wildfield AR](https://wildfield-ar.fengzeng256869.chatgpt.site) in Android Chrome. Tap **Place Mossprout** and allow camera access. Aim at a textured patch of floor and tap **Place here** when the ring appears.
+2. Three balls appear in front of Mossprout and hand tracking starts. Bring your wrist and fingertips into view, line up your thumb and index finger with a ball, and pinch to pick it up.
+3. Keep the pinch closed while aiming. Flick your hand toward Mossprout and open your fingers during the motion. A hit draws Mossprout inside the ball, which lands and shakes. A miss or escape gives you another try.
+4. After a catch, tap **Catch another** to play again at the same spot. **Reposition** lets you choose a new floor location. **Track my hand** on the opening screen is a separate practice mode with one floating ball.
 
 Android Chrome uses WebXR hit testing when available. Native floor tracking requires an ARCore-supported phone with Google Play Services for AR installed and enabled. If native startup fails, tapping **Place Mossprout** again starts a camera-based world tracking session. On mobile browsers without immersive AR the app tries this camera path directly. [Google's WebXR requirements](https://developers.google.com/ar/develop/webxr/requirements)
 
@@ -26,9 +26,9 @@ The direct hand camera samples the visible crop when the browser presents a new 
 
 Tap the hand status at the top of the camera view to see how many hand poses the detector finds per second and how often the glove updates. The panel also shows the camera dimensions, active detector, and reference hand test result. **Copy report** copies those readings locally for troubleshooting. The app uses an included reference hand image to check a detector that repeatedly misses and can switch to CPU inference when the check fails.
 
-Image-space landmarks keep the soft blue glove registered to the visible hand. Relative depth from the world landmarks drives wrist orientation and finger flexion. The glove animates between camera observations. The rig uses the WebXR generic hand as a reference for joint proportions and deformation. [MediaPipe Hand Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker?tab=Web) · [WebXR hand model reference](https://developers.meta.com/vr/documentation/web/webxr-hands/)
+Image-space landmarks keep the white glove registered to the visible hand. Relative depth from the world landmarks drives wrist orientation and finger flexion. The glove animates between camera observations. The rig uses the WebXR generic hand as a reference for joint proportions and deformation. [MediaPipe Hand Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker?tab=Web) · [WebXR hand model reference](https://developers.meta.com/vr/documentation/web/webxr-hands/)
 
-Only measured thumb and index positions can close or open a grip. Once held, the ball follows the displayed fingertips between observations. Opening the hand or losing tracking leaves it floating at its last displayed position.
+Measured thumb and index positions open and close the grip. The held ball follows the displayed fingertips between observations. Floor mode uses the measured palm motion just before release to launch the ball through the anchored scene. Tracking loss cancels a grip.
 
 ## Development
 
@@ -49,7 +49,7 @@ npm run preview
 
 The production build type-checks the app and writes the static site to `dist/`. Deploy the entire directory at the root of an HTTPS origin, including `ar-engine/`, `vision/`, `hand_landmarker.task`, the hashed worker and SDK assets, and `THIRD-PARTY-NOTICES.txt`. Serve JavaScript modules as JavaScript and WASM as `application/wasm`.
 
-The placement interface lives in `src/App.tsx`. The tracking drivers and shared floor model live in `src/ar/`. The earlier capture prototype remains in `src/game/` and `src/input/` for the next stage.
+The placement interface lives in `src/App.tsx`. The tracking drivers, grip recognition and anchored encounter live in `src/ar/`. The shared throw physics, capture probabilities and shake sequence live in `src/game/encounter.ts`.
 
 ## Device checks
 

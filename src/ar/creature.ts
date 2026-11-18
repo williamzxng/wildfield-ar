@@ -3,13 +3,14 @@ import { createMonster } from "../game/models";
 import { contactShadow } from "../game/effects";
 
 /** Origin at the feet, +Z forward. Place the group in a scene measured in metres. */
-export function createFloorCreature(): THREE.Group {
+export function createFloorCreature() {
   const group = new THREE.Group();
   const model = createMonster();
-  group.add(contactShadow(), model);
+  const shadow = contactShadow();
+  group.add(shadow, model);
   group.scale.setScalar(0.34);
   group.userData.pose = model.userData.pose;
-  return group;
+  return Object.assign(group, { model, shadow });
 }
 
 export function addCreatureLights(scene: THREE.Scene): void {

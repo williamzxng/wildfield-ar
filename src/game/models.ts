@@ -39,7 +39,7 @@ function oval(
   size: Point,
   material: Paint,
   tint?: Tint,
-  detail = 36,
+  detail = Math.max(...size) > 0.1 ? 28 : 18,
 ) {
   const geo = new THREE.SphereGeometry(1, detail, Math.ceil(detail * 0.72));
   if (tint) {
@@ -91,8 +91,8 @@ function blade(
     indices: number[] = [];
   const rootColor = color(bottom),
     tipColor = color(top);
-  const rings = 24,
-    sides = 24;
+  const rings = 18,
+    sides = 14;
   for (let i = 0; i <= rings; i++) {
     const t = i / rings;
     const center = path.getPoint(t),
@@ -159,7 +159,7 @@ export function createMonster(): THREE.Group {
         z > 0 ? 1 - THREE.MathUtils.smoothstep(belly, 0.91, 1.04) : 0;
       return blend(coat, blend(honey, cream, 0.62 + 0.25 * z), mask);
     },
-    84,
+    52,
   );
   torso.name = "Torso";
 
@@ -253,7 +253,7 @@ export function createMonster(): THREE.Group {
         ((Math.abs(x) - 0.65) / 0.18) ** 2 + ((y + 0.174) / 0.12) ** 2;
       return blend(jaw, peach, 0.88 * Math.exp(-0.86 * cheek * cheek));
     },
-    112,
+    72,
   );
   face.name = "Face";
   // Sculpt the cheek tufts into the face to keep their shading and color continuous.
@@ -501,7 +501,10 @@ const ballStyles = {
 };
 
 /** A front-facing capsule, radius 0.30. setOpen() and setGlow() both take 0…1. */
-export function createBall(tier: BallTier = "standard"): THREE.Group {
+export function createBall(
+  tier: BallTier = "standard",
+  compact = false,
+): THREE.Group {
   const ball = new THREE.Group();
   ball.name = tier + " capsule";
   const style = ballStyles[tier];
@@ -515,13 +518,15 @@ export function createBall(tier: BallTier = "standard"): THREE.Group {
   button.emissiveIntensity = 0.035;
   const radius = 0.3,
     gap = 0.019;
+  const segments = compact ? 24 : 56;
+  const stacks = compact ? 12 : 26;
   const end = Math.acos(gap / radius);
   const bottom = mesh(
     ball,
     new THREE.SphereGeometry(
       radius,
-      56,
-      26,
+      segments,
+      stacks,
       0,
       Math.PI * 2,
       Math.PI - end,
@@ -531,10 +536,11 @@ export function createBall(tier: BallTier = "standard"): THREE.Group {
   );
   bottom.name = "Lower shell";
   const hinge = group(ball, [0, 0, -0.263]);
+  hinge.name = "Lid hinge";
   const lid = group(hinge, [0, 0, 0.263]);
   const upper = mesh(
     lid,
-    new THREE.SphereGeometry(radius, 56, 26, 0, Math.PI * 2, 0, end),
+    new THREE.SphereGeometry(radius, segments, stacks, 0, Math.PI * 2, 0, end),
     shell,
   );
   upper.name = "Upper shell";
@@ -548,7 +554,7 @@ export function createBall(tier: BallTier = "standard"): THREE.Group {
   ) {
     const m = mesh(
       parent,
-      new THREE.CylinderGeometry(r, r, thickness, 56),
+      new THREE.CylinderGeometry(r, r, thickness, segments),
       material,
     );
     m.position.y = y;
@@ -560,8 +566,22 @@ export function createBall(tier: BallTier = "standard"): THREE.Group {
   disc(ball, -0.022, edge * 1.001, 0.0055, rim);
   disc(lid, 0.022, edge * 1.001, 0.0055, rim);
   // Shallow domes keep each open half finished on the inside.
-  oval(ball, [0, -0.003, 0], [radius * 0.89, 0.028, radius * 0.89], rubber);
-  oval(lid, [0, 0.003, 0], [radius * 0.89, 0.022, radius * 0.89], rubber);
+  oval(
+    ball,
+    [0, -0.003, 0],
+    [radius * 0.89, 0.028, radius * 0.89],
+    rubber,
+    undefined,
+    compact ? 12 : 36,
+  );
+  oval(
+    lid,
+    [0, 0.003, 0],
+    [radius * 0.89, 0.022, radius * 0.89],
+    rubber,
+    undefined,
+    compact ? 12 : 36,
+  );
   const hingePin = mesh(
     ball,
     new THREE.CylinderGeometry(0.03, 0.03, 0.13, 24),
@@ -631,7 +651,7 @@ export function createBall(tier: BallTier = "standard"): THREE.Group {
   ) {
     const item = mesh(
       latch,
-      new THREE.CylinderGeometry(r, r, thickness, 48),
+      new THREE.CylinderGeometry(r, r, thickness, compact ? 20 : 48),
       material,
     );
     item.rotation.x = Math.PI / 2;
@@ -640,7 +660,14 @@ export function createBall(tier: BallTier = "standard"): THREE.Group {
   buttonDisc(0.093, 0.052, 0.003, rubber);
   buttonDisc(0.071, 0.017, 0.032, rim);
   buttonDisc(0.057, 0.015, 0.042, rubber);
-  oval(latch, [0, 0, 0.05], [0.047, 0.047, 0.014], button);
+  oval(
+    latch,
+    [0, 0, 0.05],
+    [0.047, 0.047, 0.014],
+    button,
+    undefined,
+    compact ? 12 : 36,
+  ).name = "Button light";
   ball.userData.setOpen = (fraction: number) => {
     hinge.rotation.x = -THREE.MathUtils.clamp(fraction, 0, 1) * 1.85;
   };

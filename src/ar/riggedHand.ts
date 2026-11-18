@@ -1,5 +1,6 @@
 import * as THREE from "three";
-import { createBall } from "../game/models";
+import type { BallKind } from "../game/encounter";
+import { createFieldBall } from "./fieldBallModel";
 import { disposeScene } from "./creature";
 import type { HandBallView } from "./handBall";
 
@@ -459,7 +460,7 @@ function gloveGeometry() {
 export class RiggedHandModel {
   readonly mesh: THREE.SkinnedMesh<
     THREE.BufferGeometry,
-    THREE.MeshStandardMaterial
+    THREE.MeshLambertMaterial
   >;
   private readonly bones = parentOf.map(() => new THREE.Bone());
   private readonly frames = parentOf.map(() => new THREE.Matrix4());
@@ -470,11 +471,7 @@ export class RiggedHandModel {
   constructor() {
     this.mesh = new THREE.SkinnedMesh(
       gloveGeometry(),
-      new THREE.MeshStandardMaterial({
-        color: 0xbaceda,
-        roughness: 0.8,
-        metalness: 0,
-      }),
+      new THREE.MeshLambertMaterial({ color: 0xffffff }),
     );
     this.mesh.name = "Wrist glove";
     this.mesh.frustumCulled = false;
@@ -587,6 +584,10 @@ export class RiggedHandModel {
     this.lastPose = -Infinity;
   }
 
+  get pinchDepth() {
+    return (this.points[4].z + this.points[8].z) / 2;
+  }
+
   dispose() {
     this.mesh.skeleton.dispose();
     this.mesh.geometry.dispose();
@@ -597,8 +598,8 @@ export class RiggedHandModel {
 /** Composite the glove and capsule in the same depth buffer over the camera. */
 export class RiggedHandRenderer {
   private readonly model = new RiggedHandModel();
+  private readonly balls = new Map<BallKind, THREE.Group>();
   private ball?: THREE.Group;
-  private readonly tip = new THREE.Vector3();
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.OrthographicCamera(
     -1,
@@ -612,24 +613,31 @@ export class RiggedHandRenderer {
   private width = 0;
   private height = 0;
 
-  constructor(private readonly canvas: HTMLCanvasElement) {
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    sharedARScene = false,
+  ) {
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       alpha: true,
       antialias: true,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    // The floor session already composites a full-resolution camera and scene.
+    // Keep this transparent, multisampled layer at its CSS resolution there.
+    this.renderer.setPixelRatio(
+      Math.min(window.devicePixelRatio || 1, sharedARScene ? 1 : 1.5),
+    );
     this.renderer.setClearColor(0, 0);
     this.camera.position.z = 5000;
-    const key = new THREE.DirectionalLight(0xfff9f2, 2.2);
+    const key = new THREE.DirectionalLight(0xffffff, 1.62);
     key.position.set(-2, 3, 4);
-    const rim = new THREE.DirectionalLight(0xe2edff, 1.45);
+    const rim = new THREE.DirectionalLight(0xffffff, 0.9);
     rim.position.set(2, 1, -2);
     this.scene.add(
       this.model.mesh,
       key,
       rim,
-      new THREE.HemisphereLight(0xf1f6ff, 0x687482, 1.25),
+      new THREE.HemisphereLight(0xffffff, 0x777777, 1.22),
     );
   }
 
@@ -671,21 +679,22 @@ export class RiggedHandRenderer {
       this.camera.updateProjectionMatrix();
     }
     if (view) {
-      if (!this.ball) {
-        this.ball = createBall("standard");
-        this.ball.rotation.set(0.08, -0.18, -0.12);
-        this.scene.add(this.ball);
+      const kind = view.kind ?? "standard";
+      let ball = this.balls.get(kind);
+      if (!ball) {
+        ball = createFieldBall(kind);
+        ball.rotation.set(0.08, -0.18, -0.12);
+        this.scene.add(ball);
+        this.balls.set(kind, ball);
       }
-      const ball = this.ball;
+      if (this.ball && this.ball !== ball) this.ball.visible = false;
+      this.ball = ball;
       ball.visible = true;
       ball.scale.setScalar(view.radiusPx / 0.3);
-      let z = 0;
-      if (view.held && this.model.mesh.visible) {
-        const bones = this.model.mesh.skeleton.bones;
-        const thumbZ = bones[4].getWorldPosition(this.tip).z;
-        const indexZ = bones[8].getWorldPosition(this.tip).z;
-        z = (thumbZ + indexZ) / 2 - view.radiusPx;
-      }
+      const z =
+        view.held && this.model.mesh.visible
+          ? this.model.pinchDepth - view.radiusPx
+          : 0;
       ball.position.set((view.x - 0.5) * w, (0.5 - view.y) * h, z);
       ball.userData.setGlow(view.held ? 0.35 : 0);
     } else if (this.ball) {
@@ -699,7 +708,8 @@ export class RiggedHandRenderer {
     this.renderer.clear();
   }
   dispose() {
-    if (this.ball) disposeScene(this.ball);
+    for (const ball of this.balls.values()) disposeScene(ball);
+    this.balls.clear();
     this.model.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();

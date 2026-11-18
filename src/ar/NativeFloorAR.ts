@@ -1,10 +1,7 @@
 import * as THREE from "three";
 import { NativeHandCamera } from "./nativeHandCamera";
-import {
-  addCreatureLights,
-  createFloorCreature,
-  disposeScene,
-} from "./creature";
+import { addCreatureLights, disposeScene } from "./creature";
+import { FloorCatch } from "./floorCatch";
 import type { FloorOptions, FloorSession, FloorStatus } from "./types";
 import { StableFloorTarget } from "./StableFloorTarget";
 
@@ -165,6 +162,7 @@ export class NativeFloorAR implements FloorSession {
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene | null = null;
   private handCamera: NativeHandCamera | null = null;
+  private encounter: FloorCatch | null = null;
   private generation = 0;
   private active = false;
   private requesting = false;
@@ -251,11 +249,12 @@ export class NativeFloorAR implements FloorSession {
       const scene = new THREE.Scene();
       this.scene = scene;
       addCreatureLights(scene);
-      const creature = createFloorCreature();
+      const encounter = new FloorCatch(this.options.onEncounter);
+      this.encounter = encounter;
       const anchorRoot = new THREE.Group();
       anchorRoot.matrixAutoUpdate = false;
       anchorRoot.visible = false;
-      anchorRoot.add(creature);
+      anchorRoot.add(encounter.root);
       const marker = new THREE.Mesh(
         new THREE.RingGeometry(0.105, 0.116, 64).rotateX(-Math.PI / 2),
         new THREE.MeshBasicMaterial({
@@ -268,9 +267,12 @@ export class NativeFloorAR implements FloorSession {
       marker.visible = false;
       scene.add(anchorRoot, marker);
       const camera = new THREE.PerspectiveCamera();
-      if (this.options.onHandStatus) {
-        // Chrome shipped camera access before it exposed enabledFeatures.
-        // On those versions XRView.camera is the per-frame capability check.
+      const trackedView = new THREE.Camera();
+      trackedView.matrixAutoUpdate = false;
+      let triedHands = false;
+      const startHands = () => {
+        if (!this.options.onHandStatus || triedHands) return;
+        triedHands = true;
         const canReadCamera =
           typeof XRWebGLBinding !== "undefined" &&
           "getCameraImage" in XRWebGLBinding.prototype &&
@@ -282,11 +284,12 @@ export class NativeFloorAR implements FloorSession {
             session,
             this.options.overlay,
             this.options.onHandStatus,
+            encounter,
           );
         } else {
           this.options.onHandStatus("camera-unavailable");
         }
-      }
+      };
       session.addEventListener("select", this.select);
       this.options.overlay.addEventListener(
         "beforexrselect",
@@ -309,13 +312,33 @@ export class NativeFloorAR implements FloorSession {
         if (anchorRoot.visible) {
           anchorRoot.matrix.copy(this.pose.matrix);
           anchorRoot.matrixWorldNeedsUpdate = true;
-          creature.rotation.y = this.pose.facing;
-          creature.userData.pose(now / 1000);
+          encounter.root.rotation.y = this.pose.facing;
+          const view = frame.getViewerPose(reference)?.views[0];
+          if (view) {
+            // Three updates the main render camera during render(), after the
+            // hand sampling pass. Use the same XRView matrices immediately.
+            trackedView.matrix.fromArray(view.transform.matrix);
+            trackedView.updateMatrixWorld(true);
+            trackedView.projectionMatrix.fromArray(view.projectionMatrix);
+            trackedView.projectionMatrixInverse
+              .copy(trackedView.projectionMatrix)
+              .invert();
+            encounter.update(
+              trackedView,
+              now,
+              this.options.overlay.clientWidth,
+              this.options.overlay.clientHeight,
+            );
+            startHands();
+            this.handCamera?.update(now, frame, viewer);
+          }
+        } else {
+          if (this.reported === "placed") this.handCamera?.clear();
+          if (!this.pose.placed && this.reported === "placed")
+            encounter.reset();
+          else encounter.pause();
         }
         this.report(status);
-        // A hand pose is relative to the camera. It can be visible before the
-        // room is mapped, or while a close-up hand obscures floor features.
-        this.handCamera?.update(now, frame, viewer);
         renderer.render(scene, camera);
       };
       renderer.setAnimationLoop((now, frame) => {
@@ -341,7 +364,12 @@ export class NativeFloorAR implements FloorSession {
     this.reported = status;
     this.options.onStatus(status);
   }
-  private referenceReset = () => this.pose.referenceReset();
+  private referenceReset = () => {
+    this.pose.referenceReset();
+    this.handCamera?.clear();
+    if (!this.pose.placed) this.encounter?.reset();
+    else this.encounter?.pause();
+  };
   private contextLost = (event: Event) => {
     event.preventDefault();
     this.fail(
@@ -377,7 +405,12 @@ export class NativeFloorAR implements FloorSession {
   }
   reposition() {
     this.pose.reset();
+    this.handCamera?.clear();
+    this.encounter?.reset();
     if (this.active) this.report("scanning");
+  }
+  restartEncounter() {
+    this.encounter?.restart();
   }
   private finish = () => {
     const notify = this.active && !this.disposed;
@@ -403,6 +436,7 @@ export class NativeFloorAR implements FloorSession {
     this.pose.reset();
     this.handCamera?.dispose();
     this.handCamera = null;
+    this.encounter = null;
     if (this.scene) disposeScene(this.scene);
     this.scene = null;
     const renderer = this.renderer;

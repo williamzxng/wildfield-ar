@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  CatchGesture,
+  type CatchMotion,
+  type CatchTarget,
+} from "../src/ar/catchGesture";
+import type { BallKind } from "../src/game/encounter";
+
+const w = 400,
+  h = 800;
+function hand(x: number, y: number, gap: number, hand = "Right") {
+  const image = Array.from({ length: 21 }, () => ({ x, y, z: 0 }));
+  image[4].x -= (gap * 45) / w;
+  image[8].x += (gap * 45) / w;
+  image[0].y += 90 / h;
+  image[5].x -= 32 / w;
+  image[17].x += 32 / w;
+  return { image, handedness: hand };
+}
+function fixture() {
+  const targets: CatchTarget[] = [
+    { kind: "standard", x: 0.31, y: 0.72, radiusPx: 23 },
+    { kind: "advanced", x: 0.5, y: 0.72, radiusPx: 12 },
+    { kind: "premium", x: 0.53, y: 0.72, radiusPx: 18 },
+  ];
+  const grabbed: BallKind[] = [],
+    moved: number[][] = [];
+  const releases: { x: number; y: number; motion: CatchMotion | null }[] = [];
+  let cancellations = 0;
+  const g = new CatchGesture({
+    targets: () => targets,
+    grab: (kind) => {
+      grabbed.push(kind);
+    },
+    move: (x, y) => {
+      moved.push([x, y]);
+    },
+    release: (x, y, motion) => {
+      releases.push({ x, y, motion });
+    },
+    cancel: () => {
+      cancellations++;
+    },
+  });
+  const at = (t: number, x: number, y: number, gap: number, name = "Right") =>
+    g.observe(hand(x, y, gap, name), w, h, t);
+  const grab = () => {
+    at(0, 0.505, 0.72, 0.1);
+    assert.ok(at(60, 0.505, 0.72, 0.1));
+  };
+  return {
+    g,
+    grabbed,
+    moved,
+    releases,
+    grab,
+    at,
+    cancellations: () => cancellations,
+  };
+}
+
+test("choose the nearest projected ground ball, follow the displayed hand, and drop on a gentle opening", () => {
+  const { g, grab, grabbed, releases, at } = fixture();
+  grab();
+  assert.deepEqual(grabbed, ["advanced"]);
+  const displayed = g.present(hand(0.75, 0.45, 0.09).image, w, h)!;
+  assert.ok(displayed.held && displayed.kind === "advanced");
+  assert.equal(displayed.x, 0.75);
+  assert.equal(displayed.y, 0.45);
+  at(180, 0.51, 0.713, 0.12);
+  at(280, 0.52, 0.706, 0.8);
+  at(400, 0.52, 0.706, 0.8);
+  assert.equal(releases.length, 1);
+  assert.equal(releases[0].motion, null);
+  assert.equal(g.present(undefined, w, h), undefined);
+});
+
+test("the first opening captures measured flick velocity and direction even if confirmation arrives later", () => {
+  const { g, grab, at, releases } = fixture();
+  grab();
+  at(120, 0.515, 0.64, 0.15);
+  g.present(hand(0.12, 0.91, 0.05).image, w, h); // display-only poses have no vote or velocity.
+  at(180, 0.525, 0.52, 0.15);
+  at(240, 0.535, 0.38, 0.8);
+  assert.equal(releases.length, 0);
+  assert.ok(at(500, 0.9, 0.83, 0.8));
+  const shot = releases[0];
+  assert.ok(shot.motion && shot.motion.vy < -1.5 && shot.motion.vx > 0);
+  assert.ok(Math.abs(shot.x - 0.535) < 1e-7 && Math.abs(shot.y - 0.38) < 1e-7);
+});
+
+test("sparse samples still select and throw while a stale or missing track cannot launch", () => {
+  const a = fixture();
+  a.at(0, 0.5, 0.72, 0.15);
+  assert.ok(
+    a.at(750, 0.5, 0.72, 0.15),
+    "slow tracking still confirms the pickup",
+  );
+  a.at(1150, 0.5, 0.45, 0.12);
+  a.at(1550, 0.5, 0.18, 0.75);
+  a.at(1950, 0.5, 0.18, 0.75);
+  assert.ok(a.releases[0].motion && a.releases[0].motion.vy < -0.6);
+  const b = fixture();
+  b.grab();
+  b.at(120, 0.5, 0.55, 0.12);
+  b.g.miss();
+  b.at(180, 0.5, 0.2, 0.8);
+  b.at(250, 0.5, 0.2, 0.8);
+  assert.equal(b.releases[0].motion, null);
+  const c = fixture();
+  c.grab();
+  c.at(120, 0.5, 0.5, 0.1);
+  c.g.lose();
+  c.at(180, 0.5, 0.2, 0.8);
+  assert.equal(c.cancellations(), 1);
+  assert.equal(c.releases.length, 0);
+});
+
+test("opening index and thumb asymmetrically over a stationary palm does not throw", () => {
+  const { g, grab, releases } = fixture();
+  grab();
+  for (const t of [100, 150, 200]) {
+    const pose = hand(0.505, 0.72, 0.1);
+    pose.image[8].y -= 0.2;
+    g.observe(pose, w, h, t);
+  }
+  assert.equal(releases.length, 1);
+  assert.equal(releases[0].motion, null);
+  assert.equal(releases[0].y, 0.72);
+});
+
+test("a fast palm flick plus one clearly open hand launches before it leaves the camera", () => {
+  const { g, grab, at, releases, cancellations } = fixture();
+  grab();
+  at(110, 0.5, 0.65, 0.11);
+  at(160, 0.49, 0.55, 0.14);
+  const open = hand(0.48, 0.42, 0.7);
+  const world = open.image.map((p) => ({
+    x: (p.x * w) / 1000,
+    y: (p.y * h) / 1000,
+    z: 0,
+  }));
+  assert.ok(g.observe({ ...open, world }, w, h, 210));
+  g.lose();
+  assert.equal(releases.length, 1);
+  assert.ok(releases[0].motion && releases[0].motion.vy < -1.6);
+  assert.equal(cancellations(), 0);
+});
+
+test("one ambiguous open pose during a flick followed by loss only parks the ball", () => {
+  const { g, grab, at, releases, cancellations } = fixture();
+  grab();
+  at(110, 0.5, 0.65, 0.12);
+  at(160, 0.49, 0.54, 0.13);
+  const open = hand(0.48, 0.4, 0.95);
+  const world = open.image.map((p) => ({
+    x: (p.x * w) / 1000,
+    y: (p.y * h) / 1000,
+    z: 0,
+  }));
+  world[8] = { ...world[4] };
+  assert.equal(g.observe({ ...open, world }, w, h, 210), false);
+  g.lose();
+  assert.equal(releases.length, 0);
+  assert.equal(cancellations(), 1);
+});
+
+test("a closed hand entering the pickup radius, a repeated timestamp and a switched hand cannot trigger an unintended grab or throw", () => {
+  const { g, at, grabbed, releases, cancellations } = fixture();
+  at(0, 0.05, 0.08, 0.1);
+  at(50, 0.05, 0.08, 0.1);
+  at(100, 0.5, 0.72, 0.1);
+  assert.deepEqual(grabbed, []);
+  at(150, 0.5, 0.72, 0.8);
+  at(200, 0.5, 0.72, 0.8);
+  at(240, 0.5, 0.72, 0.1);
+  assert.equal(at(240, 0.5, 0.72, 0.1), false);
+  assert.equal(g.present(undefined, w, h), undefined);
+  assert.equal(at(300, 0.5, 0.72, 0.1), true);
+  assert.equal(at(350, 0.5, 0.39, 0.8, "Left"), true);
+  assert.equal(cancellations(), 1);
+  assert.deepEqual(releases, []);
+});

@@ -65,6 +65,7 @@ test("a skinned palm, five joint chains, and a short cuff register to all 21 cam
   const { rig, joints } = fixture();
   try {
     assert.equal(rig.mesh.isSkinnedMesh, true);
+    assert.equal(rig.mesh.material.color.getHex(), 0xffffff);
     assert.equal(rig.mesh.skeleton.bones[8].parent, rig.mesh.skeleton.bones[7]);
     assert.ok(rig.mesh.geometry.getAttribute("position").count > 1200);
     rig.mesh.geometry.computeBoundingBox();
@@ -85,6 +86,9 @@ test("a skinned palm, five joint chains, and a short cuff register to all 21 cam
         close(actual.y, (0.5 - image[i].y) * 844);
         close(actual.z, (target[i].z - target[0].z) * 1600);
       }
+      const thumb = rig.mesh.skeleton.bones[4].getWorldPosition(new Vector3());
+      const index = rig.mesh.skeleton.bones[8].getWorldPosition(new Vector3());
+      close(rig.pinchDepth, (thumb.z + index.z) / 2);
     }
   } finally {
     rig.dispose();
