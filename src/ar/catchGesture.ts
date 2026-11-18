@@ -54,13 +54,18 @@ export interface CatchWorld {
 const flickWindow = 650;
 const palmJoints = [0, 5, 9, 13, 17];
 type Grip = NonNullable<ReturnType<typeof grip>>;
+type PalmSample = Sample & {
+  wristX: number;
+  wristY: number;
+  rotation?: Quaternion;
+};
 
 function palmSample(
   points: readonly HandPoint[],
   t: number,
   width: number,
   height: number,
-): Sample {
+): PalmSample {
   let x = 0,
     y = 0;
   for (const i of palmJoints) {
@@ -71,11 +76,37 @@ function palmSample(
     x: x / palmJoints.length,
     y: y / palmJoints.length,
     t,
+    wristX: points[0].x,
+    wristY: points[0].y,
     angle: Math.atan2(
       (points[9].y - points[0].y) * height,
       (points[9].x - points[0].x) * width,
     ),
   };
+}
+
+// Turning about the wrist moves the knuckles; turning around the middle of
+// the palm moves the wrist. A translational throw moves both in one direction.
+function rotationDominates(
+  from: PalmSample,
+  to: PalmSample,
+  width: number,
+  height: number,
+  palm: number,
+) {
+  if (!from.rotation || !to.rotation) return false;
+  const angle = from.rotation.angleTo(to.rotation);
+  if (angle < 0.29) return false;
+  const dx = (to.x - from.x) * width,
+    dy = (to.y - from.y) * height;
+  const distance = Math.hypot(dx, dy);
+  const wx = (to.wristX - from.wristX) * width,
+    wy = (to.wristY - from.wristY) * height;
+  const sharedTravel = Math.min(
+    distance,
+    (dx * wx + dy * wy) / Math.max(1, distance),
+  );
+  return sharedTravel < Math.max(12, 0.85 * angle * palm);
 }
 
 export class CatchGesture {
@@ -96,8 +127,10 @@ export class CatchGesture {
   private votes = 0;
   private hand?: string;
   private lastCapture = -Infinity;
-  private history: Sample[] = [];
+  private history: PalmSample[] = [];
+  private previousPalm?: PalmSample;
   private anchor?: ReturnType<typeof palmHold>;
+  private displayedRotation?: Quaternion;
   private opening?: {
     x: number;
     y: number;
@@ -169,15 +202,26 @@ export class CatchGesture {
       this.heldRadiusFraction * short,
       this.hand,
       pose.world,
+      carrying ? this.anchor?.rotation : undefined,
     );
     if (!carrying) {
+      this.displayedRotation = undefined;
       this.history = [sample];
       this.forward.reset();
       this.lastClosedAt = time;
       this.curledExtension = extension ?? 1;
     }
-    this.forward.record(pose.image, width, height, time, pose.world);
+    sample.rotation = this.anchor.rotation;
+    this.forward.record(
+      pose.image,
+      width,
+      height,
+      time,
+      pose.world,
+      sample.rotation,
+    );
     if (carrying) this.carry(measured, sample, depth, extension, width, height);
+    this.previousPalm = sample;
     return previous !== this.held;
   }
 
@@ -290,7 +334,7 @@ export class CatchGesture {
 
   private carry(
     measured: Grip,
-    sample: Sample,
+    sample: PalmSample,
     depth: number | undefined,
     extension: number | undefined,
     width: number,
@@ -342,6 +386,30 @@ export class CatchGesture {
       openingTravel >= Math.max(0.19, (sample.t - this.lastClosedAt) * 0.0012);
     const separated = measured.gap >= 0.32 && gapChange >= 0.14;
     const depthAgrees = depth === undefined || depth >= 0.32;
+    const inspecting =
+      (this.previousPalm &&
+        sample.t - this.previousPalm.t <= flickWindow &&
+        rotationDominates(
+          this.previousPalm,
+          sample,
+          width,
+          height,
+          measured.palm,
+        )) ||
+      this.history.some(
+        (p) =>
+          sample.t - p.t <= 230 &&
+          rotationDominates(p, sample, width, height, measured.palm),
+      );
+    if (inspecting) {
+      this.history = [];
+      this.recent = undefined;
+      if (!this.forward.motion(sample.t, briskOpening)) {
+        this.forward.discardTurn();
+        if (this.opening) this.opening.motion = null;
+      } else if (this.opening?.motion && !this.opening.motion.forward)
+        this.opening.motion = null;
+    }
     this.history.push(sample);
     this.history = this.history
       .filter((p) => sample.t - p.t <= flickWindow + 200)
@@ -428,6 +496,7 @@ export class CatchGesture {
     this.votes++;
     if (
       !this.opening.motion ||
+      (inspecting && this.votes < 2) ||
       sample.t - this.opening.t > flickWindow ||
       (this.votes < 2 &&
         !(uncurled || (depthAgrees && (separated || openedInDepth))))
@@ -459,14 +528,31 @@ export class CatchGesture {
         : this.heldRadiusFraction * short;
     const shown =
       image?.length === 21
-        ? palmHold(image, width, height, radius, handedness, world)
+        ? palmHold(
+            image,
+            width,
+            height,
+            radius,
+            handedness,
+            world,
+            this.displayedRotation ?? this.anchor.rotation,
+          )
         : this.anchor;
+    this.displayedRotation = shown.rotation;
     this.world.move(shown.x, shown.y, radius / short, shown.rotation);
     const visible = this.world.view?.(width, height);
     const radiusPx = visible?.radiusPx ?? radius;
     let depth = shown.depth;
     if (image?.length === 21 && Math.abs(radiusPx - radius) > 0.5)
-      depth = palmHold(image, width, height, radiusPx, handedness, world).depth;
+      depth = palmHold(
+        image,
+        width,
+        height,
+        radiusPx,
+        handedness,
+        world,
+        shown.rotation,
+      ).depth;
     // While it travels from the floor to the hand, the ball starts behind the palm.
     depth -= (1 - (visible?.gripProgress ?? 1)) * radius * 3;
     return {
@@ -512,6 +598,7 @@ export class CatchGesture {
         undefined;
     this.history = [];
     this.lastCapture = -Infinity;
+    this.previousPalm = undefined;
     this.pinchedApproachAt = -Infinity;
     this.missing = 0;
     this.forward.reset();

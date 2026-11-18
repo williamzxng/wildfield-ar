@@ -751,14 +751,12 @@ export class HandOverlay {
     this.blackSince = -Infinity;
     this.setStatus("tracked");
     clearTimeout(this.expire);
-    const holding = this.ball.holding;
-    const grace = holding
-      ? Math.max(520, 2.6 * resultGap)
-      : Math.max(350, 2 * resultGap);
-    this.expire = window.setTimeout(
-      () => this.hide(),
-      Math.min(maxHandGapMs, Math.max(grace, 3 * elapsed)),
-    );
+    // An inspection turn can hide the knuckles for several observations.
+    // Keep ownership for the full reacquisition window; misses never throw.
+    const grace = this.ball.holding
+      ? maxHandGapMs
+      : Math.min(maxHandGapMs, Math.max(350, 2 * resultGap, 3 * elapsed));
+    this.expire = window.setTimeout(() => this.hide(), grace);
   }
 
   private trackedSide(image: HandPoint[], detected?: string) {

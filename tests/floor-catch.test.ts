@@ -303,13 +303,15 @@ test("a palm-locked shell follows wrist and camera rotations and launches from i
   assert.ok(shell.quaternion.angleTo(lastHeld) < 1e-6);
 });
 
-test("a short directed flick released below Mossprout captures and celebrates once", (t) => {
+test("a short flick catches Mossprout and the closed ball rests through the final glints", (t) => {
   const { field, aim, update, phases } = setup(t);
   const [selected] = field.targets(width, height);
   const mesh = field.root.getObjectByName("standard capsule")!;
   const glints = field.root.getObjectByName("Catch glints")!;
-  let glintFrames = 0,
-    peakY = -Infinity;
+  const hinge = mesh.getObjectByName("Lid hinge")!;
+  const finalShakePosition = new THREE.Vector3();
+  const finalShakeRotation = new THREE.Quaternion();
+  let glintFrames = 0;
   field.grab(selected.kind, selected.x, selected.y);
   const p = aim();
   const low = p.y + 0.19;
@@ -322,9 +324,24 @@ test("a short directed flick released below Mossprout captures and celebrates on
   assert.equal(phases.at(-1), "thrown", "clock pauses during tracking loss");
   for (let i = 0; i < 510; i++) {
     update();
+    if (phases.at(-1) === "shaking") {
+      finalShakeRotation.copy(mesh.quaternion);
+      finalShakePosition.copy(mesh.position);
+    }
+    if (phases.at(-1) === "success") {
+      assert.ok(
+        mesh.quaternion.angleTo(finalShakeRotation) < 1e-6,
+        "the button stays facing the same direction",
+      );
+      assert.ok(
+        mesh.position.distanceTo(finalShakePosition) < 1e-6,
+        "the ball stays on the floor through confirmation",
+      );
+      assert.equal(Math.abs(hinge.rotation.x), 0);
+      assert.equal(field.root.model.visible, false, "Mossprout stays captured");
+    }
     if (glints.visible) {
       glintFrames++;
-      peakY = Math.max(peakY, mesh.position.y);
       assert.equal(phases.at(-1), "success");
     }
   }
@@ -341,7 +358,6 @@ test("a short directed flick released below Mossprout captures and celebrates on
     "success",
   ]);
   assert.ok(glintFrames > 30 && glintFrames < 65, "single short sparkle burst");
-  assert.ok(peakY > mesh.position.y + 0.1);
   assert.ok(!glints.visible && !field.root.model.visible && mesh.visible);
   assert.ok(
     Math.abs(mesh.position.y - mesh.scale.x * 0.3) < 0.001,

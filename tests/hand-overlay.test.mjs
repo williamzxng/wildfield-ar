@@ -118,15 +118,24 @@ test("a missed floor-camera sample preserves a grip briefly and prolonged loss s
     "a label flip on the same wrist keeps both rig and grip on the original hand",
   );
   read(510, true);
+  read(950, false);
+  read(1250, false);
+  read(1420, true);
+  assert.equal(
+    subject.ball.holding,
+    true,
+    "turning a held hand out of view for 910ms keeps ownership",
+  );
+  assert.equal(thrown, 0);
   clock += 1500;
   t.mock.timers.tick(1500);
   assert.equal(canceled, 1);
   assert.equal(thrown, 0, "expiry is never a release gesture");
-  read(2065, true);
-  read(2130, true);
+  read(2990, true);
+  read(3070, true);
   assert.ok(subject.ball.holding);
   for (const point of points) point.x -= 0.47;
-  read(2200, true, "Left");
+  read(3140, true, "Left");
   assert.equal(
     subject.ball.holding,
     false,

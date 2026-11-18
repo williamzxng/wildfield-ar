@@ -6,7 +6,7 @@ Place Mossprout on the floor, pick up a red-and-white Poké Ball, and flick it t
 
 1. Open [Wildfield AR](https://wildfield-ar.fengzeng256869.chatgpt.site) in Android Chrome. Tap **Place Mossprout** and allow camera access. Aim at a textured patch of floor and tap **Place here** when the ring appears.
 2. Reach over the ball and pinch or curl your fingers. The ball stays on its floor spot until you grasp it, then lifts into your palm. It turns with your wrist and stays attached when you adjust your grip.
-3. To throw, flick your hand toward Mossprout and open your fingers. This works even when your palm barely moves across the screen. On a hit the ball opens, absorbs Mossprout, lands, and shakes. A miss or escape gives you another try.
+3. You can turn your wrist to inspect the ball. To throw, push your hand toward Mossprout and open your fingers at the end of the flick. On a hit the ball opens, absorbs Mossprout, lands, and shakes. A successful catch leaves the ball closed on the ground as a few gold stars appear. A miss or escape gives you another try.
 4. After a catch, tap **Catch another** to play again at the same spot. **Reposition** lets you choose a new floor location. **Track my hand** on the opening screen is a separate practice mode with one floating ball.
 
 Android Chrome uses WebXR hit testing when available. Native floor tracking requires an ARCore-supported phone with Google Play Services for AR installed and enabled. If native startup fails, tapping **Place Mossprout** again starts a camera-based world tracking session. On mobile browsers without immersive AR the app tries this camera path directly. [Google's WebXR requirements](https://developers.google.com/ar/develop/webxr/requirements)

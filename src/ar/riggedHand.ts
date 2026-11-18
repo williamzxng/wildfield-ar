@@ -322,8 +322,8 @@ function gloveGeometry() {
       const x =
         u * (rx + (edge ? 0.003 : 0)) +
         inset -
-        radial * wristFlare -
-        0.001 * webRoot;
+        radial * wristFlare +
+        0.008 * webRoot;
       let left = 0;
       while (left < 2 && x > bindPoints[knuckles[left + 1]].x) left++;
       const a = bindPoints[knuckles[left]],
@@ -526,8 +526,10 @@ function gloveGeometry() {
           .copy(center)
           .addScaledVector(x, cos * width)
           .addScaledVector(z, sin * depth);
-        position.x -= 0.0035 * innerWeb;
-        position.y += 0.007 * innerWeb;
+        // Give the saddle room between its index-side insertion and thumb
+        // collar. A narrow overlap here turns the web inside out in a pinch.
+        position.x -= 0.012 * innerWeb;
+        position.y += 0.01 * innerWeb;
         if (bridge) {
           const root = thumbSocket[side] * 3;
           const travel = (u - 0.42) / 0.58;
@@ -536,23 +538,18 @@ function gloveGeometry() {
           const bulge = Math.sin(travel * Math.PI);
           position.z += 0.0042 * bulge * sin;
           position.y -= 0.0015 * bulge * innerWeb;
-          ring.push(
-            vertex(
-              position,
-              1,
-              2,
-              travel * 0.5,
-              cos > 0 ? 21 : 0,
-              (1 - travel) * (0.38 + 0.2 * innerWeb),
-            ),
-          );
-        } else if (innerWeb > 0) {
-          // Anchor a little of the free margin to the index metacarpal so
-          // it folds over the palm instead of rotating rigidly with the thumb.
-          const indexWeb = 0.22 * innerWeb;
-          ring.push(
-            vertex(position, i, adjacent, blend * (1 - indexWeb), 21, indexWeb),
-          );
+          // The web runs continuously from this part of the palm socket to
+          // the thumb's MCP hinge. Follow the very same attachments as both
+          // boundaries so opposition cannot rotate adjacent rings apart.
+          const v = vertex(position, bend);
+          const socket = 4 * thumbSocket[side];
+          for (let k = 0; k < 3; k++) {
+            bones[4 * v + k] = bones[socket + k];
+            weights[4 * v + k] = (1 - travel) * weights[socket + k];
+          }
+          bones[4 * v + 3] = bend;
+          weights[4 * v + 3] = travel;
+          ring.push(v);
         } else {
           ring.push(vertex(position, i, adjacent, blend));
         }

@@ -191,6 +191,76 @@ test("thumb pads keep their roll as a pinch turns across the palm", () => {
   }
 });
 
+test("the thumb-index web bends without folding back as the thumb opposes a curling index", () => {
+  const { rig, joints } = fixture();
+  try {
+    const geometry = rig.mesh.geometry;
+    const rest = Array.from(
+      { length: geometry.attributes.position.count },
+      (_, i) =>
+        new Vector3().fromBufferAttribute(geometry.attributes.position, i),
+    );
+    const inSaddle = (p: Vector3) =>
+      p.x >= -0.042 && p.x <= -0.031 && p.y >= 0.049 && p.y <= 0.059;
+    const normal = (a: Vector3, b: Vector3, c: Vector3) =>
+      b.clone().sub(a).cross(c.clone().sub(a)).normalize();
+    const thumb = [
+      new Vector3(-0.04, 0.04, 0.025),
+      new Vector3(-0.037, 0.06, 0.044),
+      new Vector3(-0.034, 0.078, 0.048),
+    ];
+    const index = [
+      new Vector3(-0.029, 0.11, 0.016),
+      new Vector3(-0.034, 0.1, 0.038),
+      thumb[2],
+    ];
+    const faces = geometry.index!.array;
+    for (const flex of [0.5, 1, 1.25]) {
+      const pose = joints.map((p) => p.clone());
+      for (let i = 0; i < 3; i++) {
+        pose[2 + i].lerp(thumb[i], flex);
+        pose[6 + i].lerp(index[i], flex);
+      }
+      const roll = new Matrix4().makeRotationY(1.35);
+      const { image, world } = project(pose.map((p) => p.applyMatrix4(roll)));
+      rig.pose(image, world, 390, 844, "Left", true);
+      rig.mesh.updateMatrixWorld(true);
+      const edges = new Map<number, { bind: Vector3; posed: Vector3 }>();
+      let checked = 0;
+      for (let f = 0; f < faces.length; f += 3) {
+        const tri = [faces[f], faces[f + 1], faces[f + 2]] as const;
+        const [a, b, c] = tri;
+        if (!tri.every((i) => inSaddle(rest[i]))) continue;
+        const bind = normal(rest[a], rest[b], rest[c]);
+        const [pa, pb, pc] = tri.map((i) =>
+          rig.mesh.getVertexPosition(i, new Vector3()),
+        );
+        const posed = normal(pa, pb, pc);
+        for (let j = 0; j < 3; j++) {
+          const i = tri[j],
+            k = tri[(j + 1) % 3];
+          const key = Math.min(i, k) * rest.length + Math.max(i, k);
+          const other = edges.get(key);
+          if (other && other.bind.dot(bind) > 0.9) {
+            checked++;
+            assert.ok(
+              other.posed.dot(posed) > 0.3,
+              "a smooth patch of the web folded into a sharp crease",
+            );
+          }
+          edges.set(key, { bind, posed });
+        }
+      }
+      assert.ok(
+        checked > 10,
+        "the sample contains both sides of adjacent web triangles",
+      );
+    }
+  } finally {
+    rig.dispose();
+  }
+});
+
 test("an edge-on curled index retains thickness through its middle joint", () => {
   const { rig, joints } = fixture();
   try {

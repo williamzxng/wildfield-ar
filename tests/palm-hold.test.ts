@@ -11,6 +11,7 @@ function socket(
   hand: string,
   metric = true,
   shellRadius = radius,
+  priorRotation?: Quaternion,
 ) {
   const world = points.map((p) => ({
     x: p.x / 1200,
@@ -29,6 +30,7 @@ function socket(
     shellRadius,
     hand,
     metric ? world : undefined,
+    priorRotation,
   );
 }
 function seat(points: Vector3[], hand: string, metric = true) {
@@ -124,5 +126,37 @@ test("the same socket follows wrist roll and handedness in metric and image-only
           ) < 1e-5,
         );
     }
+  }
+});
+
+test("an edge-on grip keeps the shell on the same side when knuckle depth briefly drops out", () => {
+  const shellRadius = 44;
+  for (const side of ["Right", "Left"]) {
+    const points = hand();
+    if (side === "Right") for (const p of points) p.x *= -1;
+    const rolled = (angle: number) =>
+      points.map((p) => p.clone().applyAxisAngle(new Vector3(0, 1, 0), angle));
+    const before = socket(rolled(1.5), side, true, shellRadius);
+    const occluded = rolled(1.6);
+    for (const p of occluded) {
+      p.z = 0;
+      p.x += 12;
+      p.y += 8;
+    }
+    const held = socket(occluded, side, false, shellRadius, before.rotation);
+    assert.ok(held.rotation && held.rotation.angleTo(before.rotation!) < 1e-6);
+    assert.ok(Math.abs((held.x - before.x) * width - 12) < 2);
+    assert.ok(Math.abs((before.y - held.y) * height - 8) < 2);
+    const restored = socket(
+      rolled(1.68),
+      side,
+      true,
+      shellRadius,
+      held.rotation,
+    );
+    assert.ok(
+      restored.rotation!.angleTo(before.rotation!) > 0.12,
+      "valid roll resumes immediately",
+    );
   }
 });

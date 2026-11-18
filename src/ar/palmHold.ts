@@ -58,6 +58,7 @@ export function palmHold(
   radius: number,
   handedness?: string,
   world?: readonly HandPoint[],
+  priorRotation?: Quaternion,
 ) {
   const metre = pixelsPerMetre(image, world, width, height);
   const depth = (i: number) =>
@@ -72,24 +73,33 @@ export function palmHold(
   across.subVectors(little, index);
   joint(along, 9).sub(wrist);
   normal.crossVectors(across, along);
+  // If occlusion flattens the knuckles into a line, a pixel of noise can
+  // reverse the fitted normal. Keep the last face of this grip until the
+  // camera once again resolves both dimensions of the palm.
+  const longest = Math.max(across.lengthSq(), along.lengthSq());
   const stablePlane =
-    normal.lengthSq() > 0.0025 * across.lengthSq() * along.lengthSq();
-  normal.normalize();
-  if (handedness === "Right") normal.negate();
+    longest > 0 && normal.lengthSq() > 0.035 * longest * longest;
   // Keep the shell tangent to the central palm pad. Contact compresses a
   // small amount of skin; it should not bury a larger ball deeper in the hand.
   const padDepth = 0.2 * along.length();
   const lift =
     padDepth + radius - Math.min(0.04 * along.length(), 0.12 * radius);
-  const rotation = stablePlane
-    ? new Quaternion().setFromRotationMatrix(
-        basis.makeBasis(
-          across.crossVectors(along, normal).normalize(),
-          along.normalize(),
-          normal,
-        ),
-      )
-    : undefined;
+  let rotation = priorRotation;
+  if (stablePlane) {
+    normal.normalize();
+    if (handedness === "Right") normal.negate();
+    rotation = new Quaternion().setFromRotationMatrix(
+      basis.makeBasis(
+        across.crossVectors(along, normal).normalize(),
+        along.normalize(),
+        normal,
+      ),
+    );
+  } else if (priorRotation) {
+    normal.set(0, 0, 1).applyQuaternion(priorRotation);
+  } else {
+    normal.set(0, 0, 0);
+  }
   const knuckles = index
     .add(little)
     .add(joint(across, 9))

@@ -320,6 +320,83 @@ function articulated(closed: boolean, gap: number, scale = 1, lift = 0) {
   };
 }
 
+// Rotate a rigid palm around the stationary wrist on a diagonal axis in the
+// image plane. Both projected palm spans shorten and the knuckles drift.
+function inspecting(
+  turn: number,
+  closed: boolean,
+  gap: number,
+  shift = 0,
+  scale = 1,
+) {
+  const pose = articulated(closed, gap);
+  const wrist = pose.world[0];
+  const c = Math.cos(turn),
+    s = Math.sin(turn),
+    a = Math.SQRT1_2;
+  const world = pose.world.map((p) => {
+    const x = p.x - wrist.x,
+      y = p.y - wrist.y,
+      z = p.z - wrist.z;
+    const axial = ((x + y) / 2) * (1 - c);
+    return {
+      x: wrist.x + x * c + a * z * s + axial,
+      y: wrist.y + y * c - a * z * s + axial,
+      z: wrist.z + z * c + a * (y - x) * s,
+    };
+  });
+  const image = world.map((p) => ({
+    x: 0.5 + shift + ((p.x - wrist.x) * 1000 * scale) / w,
+    y: 0.72 + ((wrist.y - 0.015 + (p.y - wrist.y) * scale) * 1000) / h,
+    z: ((p.z - wrist.z) * 1000 * scale) / w,
+  }));
+  return { world, image, handedness: pose.handedness };
+}
+
+test("turning a held ball for inspection keeps it in the hand even as the pinch relaxes", () => {
+  for (const metric of [true, false]) {
+    const { g, releases } = fixture();
+    const inspect = (t: number, angle: number, gap: number) => {
+      const pose = inspecting(angle, false, gap);
+      g.observe({ ...pose, world: metric ? pose.world : undefined }, w, h, t);
+    };
+    inspect(0, 0, 0.1);
+    inspect(70, 0, 0.1);
+    assert.ok(g.holding);
+    inspect(140, 0.32, 0.16);
+    inspect(220, 0.68, 0.4);
+    inspect(280, 1.1, 0.53);
+    assert.ok(g.holding);
+    assert.equal(releases.length, 0);
+  }
+});
+
+test("rolling a cupped grip and repositioning it tolerates a spurious open reading, then a new flick throws", () => {
+  const { g, releases } = fixture();
+  const see = (
+    t: number,
+    turn: number,
+    closed: boolean,
+    gap: number,
+    shift = 0,
+    scale = 1,
+  ) => g.observe(inspecting(turn, closed, gap, shift, scale), w, h, t);
+  see(0, 0, false, 0.1);
+  see(70, 0, false, 0.1);
+  see(150, 0, true, 0.78);
+  see(230, 0.35, true, 0.8, 0.025);
+  see(310, 0.75, false, 0.84, 0.057);
+  see(370, 1.02, true, 0.79, 0.085);
+  see(440, 0.8, true, 0.83, 0.05);
+  assert.ok(g.holding);
+  assert.equal(releases.length, 0);
+  see(660, 0.8, true, 0.82, 0.05);
+  see(840, 0.8, true, 0.82, 0.05);
+  see(940, 0.8, true, 0.82, 0.05, 0.95);
+  see(1010, 0.8, false, 0.86, 0.05, 0.9);
+  assert.equal(releases[0]?.motion?.forward, true);
+});
+
 test("the visible palm can grasp while the pinching fingertips reach beyond the ball", () => {
   const { g, grabbed } = fixture();
   const pose = articulated(false, 0.12);
@@ -328,6 +405,42 @@ test("the visible palm can grasp while the pinching fingertips reach beyond the 
   g.observe(pose, w, h, 80);
   assert.ok(g.holding);
   assert.equal(grabbed.length, 1);
+});
+
+test("perspective during an inspection roll stays latched and a forward throw can include some wrist turn", () => {
+  // Rotate around the stationary wrist 38 cm from the lens. Its knuckles
+  // really move in depth, even though the player hasn't pushed their arm.
+  for (const sign of [1, -1]) {
+    const { g, releases } = fixture();
+    let t = 0;
+    const see = (angle: number, gap: number, distance = 0.38) => {
+      const { world, handedness } = inspecting(angle, false, gap);
+      const wrist = world[0];
+      const image = world.map((p) => {
+        const z = p.z - wrist.z;
+        return {
+          x: 0.5 + ((p.x - wrist.x) * 590) / ((distance + z) * w),
+          y: 0.78 + ((p.y - wrist.y) * 590) / ((distance + z) * h),
+          z: (z * 590) / (distance * w),
+        };
+      });
+      g.observe({ world, image, handedness }, w, h, (t += 80));
+    };
+    see(0, 0.1);
+    see(0, 0.1);
+    assert.ok(g.holding);
+    for (const [i, angle] of [
+      0.18, 0.4, 0.65, 0.95, 1.16, 1.3, 1.05, 0.73, 0.37, 0,
+    ].entries()) {
+      see(angle * sign, Math.min(0.78, 0.12 + i * 0.09));
+      assert.ok(g.holding);
+    }
+    for (let i = 0; i < 4; i++) see(0, 0.13);
+    see(0.09, 0.13, 0.398);
+    see(0.19, 0.85, 0.425);
+    see(0.21, 0.88, 0.425);
+    assert.equal(releases[0]?.motion?.forward, true);
+  }
 });
 
 test("an open palm can scoop the ball by curling the fingers without touching thumb and index", () => {

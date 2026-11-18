@@ -566,9 +566,6 @@ export class FloorCatch implements CatchWorld {
     }
 
     if (phase === "success" && t < 1.05) {
-      const hop = Math.min(t / 0.79, 1);
-      ball.position.y += 0.93 * radius * Math.sin(hop * Math.PI);
-      ball.rotation.y = 2 * Math.PI * hop * hop * (3 - 2 * hop);
       const burst = clamp((t - 0.09) / 0.94, 0, 1);
       glints.visible = burst > 0 && burst < 1;
       if (glints.visible) {

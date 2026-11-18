@@ -1,25 +1,15 @@
 import { clamp } from "../game/encounter";
 import type { CatchMotion } from "./catchGesture";
 import type { HandPoint } from "./riggedHand";
+import type { Quaternion } from "three";
 
-type PalmSize = { time: number; across: number; along: number; basis: string };
-
-// When a palm is edge-on, one projected span can be only a few pixels.
-// Use a visible diagonal and the remaining long span. Hand-relative world
-// landmarks give their foreshortening; their absolute position is irrelevant.
-function edgeSpan(
-  world: readonly HandPoint[] | undefined,
-  a: number,
-  b: number,
-  pixels: number,
-) {
-  if (world?.length !== 21 || pixels < 16) return NaN;
-  const dx = world[a].x - world[b].x;
-  const dy = world[a].y - world[b].y;
-  const dz = (world[a].z ?? 0) - (world[b].z ?? 0);
-  const facing = Math.hypot(dx, dy) / Math.hypot(dx, dy, dz);
-  return facing >= 0.55 ? pixels / facing : NaN;
-}
+type PalmSize = {
+  time: number;
+  across: number;
+  along: number;
+  basis: string;
+  rotation?: Quaternion;
+};
 
 /** A push along the viewing ray has little screen travel. Two perpendicular
  * palm spans shrinking together provide evidence of forward motion. Neither
@@ -41,12 +31,19 @@ export class ForwardFlick {
     this.samples = [];
   }
 
+  discardTurn() {
+    const latest = this.samples.at(-1);
+    this.samples = latest ? [latest] : [];
+    this.impulse = undefined;
+  }
+
   record(
     image: readonly HandPoint[],
     width: number,
     height: number,
     time: number,
     world?: readonly HandPoint[],
+    rotation?: Quaternion,
   ) {
     if (
       image.length !== 21 ||
@@ -54,24 +51,36 @@ export class ForwardFlick {
       !Number.isFinite(time)
     )
       return;
-    const span = (a: number, b: number) =>
-      Math.hypot(
+    // Remove foreshortening at every wrist angle. On a diagonal wrist turn
+    // both *projected* spans can shrink together even at constant distance.
+    const span = (a: number, b: number) => {
+      const pixels = Math.hypot(
         (image[a].x - image[b].x) * width,
         (image[a].y - image[b].y) * height,
       );
+      if (world?.length !== 21) {
+        return Math.hypot(
+          pixels,
+          ((image[a].z ?? 0) - (image[b].z ?? 0)) * width,
+        );
+      }
+      const dx = world[a].x - world[b].x,
+        dy = world[a].y - world[b].y;
+      const dz = (world[a].z ?? 0) - (world[b].z ?? 0);
+      const facing = Math.hypot(dx, dy) / Math.hypot(dx, dy, dz);
+      return pixels >= 10 && facing >= 0.5 ? pixels / facing : 0;
+    };
     let across = span(5, 17),
       along = span(0, 9);
     let basis = "palm";
     if (Math.min(across, along) < 12) {
       basis = across < along ? "knuckles-edge" : "wrist-edge";
-      across =
-        across < along
-          ? edgeSpan(world, 0, 9, along)
-          : edgeSpan(world, 5, 17, across);
-      along = edgeSpan(world, 0, 17, span(0, 17));
+      across = Math.max(across, along);
+      along = span(0, 17);
     }
     if (!(across >= 12 && along >= 12)) return this.miss();
-    const sample = { time, across, along, basis };
+    const sample = { time, across, along, basis, rotation };
+    if (this.impulse && this.impulse.basis !== basis) this.impulse = undefined;
     if (this.samples.at(-1)?.basis !== basis) this.miss();
     const previous = this.samples.at(-1);
     if (previous && time <= previous.time) return;
@@ -93,7 +102,14 @@ export class ForwardFlick {
         if (dt < 35) continue;
         const across = 1 - sample.across / from.across;
         const along = 1 - sample.along / from.along;
-        const shrink = (across + along) / 2;
+        const turn =
+          from.rotation && rotation ? from.rotation.angleTo(rotation) : 0;
+        // Turning about the wrist changes how far the knuckles sit from the
+        // lens. Discount the contraction this much angular travel of a palm
+        // at this apparent size can explain before looking for a push.
+        const pivot =
+          Math.max(from.across, from.along) / (0.7 * Math.max(width, height));
+        const shrink = (across + along) / 2 - 2 * Math.sin(turn / 2) * pivot;
         const speed = (1000 * shrink) / dt;
         if (
           Math.min(across, along) < 0.025 ||
