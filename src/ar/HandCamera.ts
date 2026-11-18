@@ -1,5 +1,6 @@
 import { CameraFeed } from "../input/camera";
 import { visibleCameraRect } from "../input/hand";
+import { watchCameraFrames } from "../input/videoFrames";
 import { HandOverlay } from "./handOverlay";
 import type { FloorOptions } from "./types";
 
@@ -9,10 +10,7 @@ export class HandCamera {
   private readonly feed: CameraFeed;
   private readonly hands: HandOverlay;
   private closed = false;
-  private callback = 0;
-  private lastVideoTime = -1;
-  private readonly videoFrames =
-    typeof this.video.requestVideoFrameCallback === "function";
+  private stopFrames?: () => void;
 
   constructor(
     private readonly options: Pick<
@@ -30,27 +28,19 @@ export class HandCamera {
 
   async start() {
     this.options.host.append(this.video);
-    await this.feed.start();
-    if (this.closed) return;
+    // Keep the permission request on the user's gesture. Load the model while
+    // the rear camera is opening so the two startup costs can overlap.
+    const opening = this.feed.start();
     this.hands.start();
-    this.schedule();
-  }
-
-  private schedule() {
+    await opening;
     if (this.closed) return;
-    this.callback = this.videoFrames
-      ? this.video.requestVideoFrameCallback(this.frame)
-      : requestAnimationFrame(this.frame);
+    this.stopFrames = watchCameraFrames(this.video, this.frame);
   }
 
   private frame = (now: number) => {
     if (this.closed) return;
     const { video, hands } = this;
-    if (
-      video.readyState >= 2 &&
-      video.currentTime !== this.lastVideoTime &&
-      hands.wantsFrame(now)
-    ) {
+    if (video.readyState >= 2 && hands.wantsFrame(now)) {
       const width = video.clientWidth;
       const height = video.clientHeight;
       if (width && height && video.videoWidth && video.videoHeight) {
@@ -61,10 +51,8 @@ export class HandCamera {
           height,
         );
         hands.submit(video, now, undefined, crop);
-        this.lastVideoTime = video.currentTime;
       }
     }
-    this.schedule();
   };
 
   async stop() {
@@ -74,8 +62,7 @@ export class HandCamera {
   dispose() {
     if (this.closed) return;
     this.closed = true;
-    if (this.videoFrames) this.video.cancelVideoFrameCallback(this.callback);
-    else cancelAnimationFrame(this.callback);
+    this.stopFrames?.();
     this.feed.stop();
     this.hands.dispose();
     this.video.remove();

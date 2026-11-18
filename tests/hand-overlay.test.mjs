@@ -3,6 +3,7 @@ import test from "node:test";
 import { HandOverlay } from "../src/ar/handOverlay.ts";
 
 test("a visible XR session snapshots and rigs each fresh pose even when its document is hidden", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   let worker,
     terminated = false,
     removed = false;
@@ -62,7 +63,7 @@ test("a visible XR session snapshots and rigs each fresh pose even when its docu
     );
   }
   const subject = new HandOverlay(
-    { append() {} },
+    Object.assign(new EventTarget(), { append() {} }),
     (status) => states.push(status),
     () => true,
   );
@@ -84,6 +85,7 @@ test("a visible XR session snapshots and rigs each fresh pose even when its docu
   }));
   const result = {
     type: "result",
+    delegate: "GPU",
     result: {
       landmarks: [points],
       worldLandmarks: [metric],
@@ -91,17 +93,27 @@ test("a visible XR session snapshots and rigs each fresh pose even when its docu
     },
   };
   subject.start();
-  worker.reply({ type: "ready" });
+  worker.reply({ type: "ready", delegate: "GPU" });
   subject.submit(frame, 100);
   subject.submit(frame, 200);
   assert.deepEqual(
     frames.filter((f) => f[0] === frame),
     [[frame, 0, 0, 1080, 1920, 0, 0, 360, 640]],
   );
+  // On a cold start shader compilation can outlast both of the old
+  // four-second frame and five-second inference deadlines.
+  t.mock.timers.tick(8000);
+  assert.equal(states.at(-1), "loading");
+  assert.equal(terminated, false);
+  worker.reply(result);
+  assert.equal(states.at(-1), "tracked");
+  assert.equal(poses.length, 1);
+  subject.submit(frame, 200);
   subject.clear();
   worker.reply(result);
-  assert.equal(poses.length, 0);
-  subject.submit(frame, 200, (p) => ({ x: 1 - p.x, y: p.y }), {
+  assert.equal(poses.length, 1);
+  poses.length = 0;
+  subject.submit(frame, 300, (p) => ({ x: 1 - p.x, y: p.y }), {
     x: 140,
     y: 100,
     width: 800,
@@ -122,8 +134,14 @@ test("a visible XR session snapshots and rigs each fresh pose even when its docu
   assert.deepEqual(poses[0][0][8], { x: 0.9, y: 0.3, z: -0.04 });
   assert.equal(poses[0][1], metric);
   assert.equal(poses[0][2], "Right");
-  assert.deepEqual(states, ["loading", "searching", "tracked"]);
-  assert.equal(subject.wantsFrame(205), false);
+  assert.deepEqual(states, [
+    "loading",
+    "searching",
+    "tracked",
+    "searching",
+    "tracked",
+  ]);
+  assert.equal(subject.wantsFrame(305), false);
   subject.clear();
   const miss = {
     type: "result",

@@ -12,12 +12,23 @@ export type HandTrackingStatus =
   | "no-frames"
   | "unavailable"
   | "render-unavailable";
+export interface HandDiagnostics {
+  backend: string;
+  frames: number;
+  results: number;
+  detections: number;
+  inferenceMs: number;
+  input: string;
+  status: HandTrackingStatus | null;
+  selfTest: string;
+}
 type Frame = HTMLCanvasElement | HTMLVideoElement | OffscreenCanvas | ImageData;
 type Registration = (point: HandPoint) => { x: number; y: number };
 type Crop = { x: number; y: number; width: number; height: number };
 type WorkerReply =
-  | { type: "ready" }
-  | { type: "result"; result: HandLandmarkerResult }
+  | { type: "ready"; delegate: "CPU" | "GPU" }
+  | { type: "result"; result: HandLandmarkerResult; delegate: "CPU" | "GPU" }
+  | { type: "checked"; passed: boolean }
   | { type: "error"; reason: string };
 
 const options: HandLandmarkerOptions = {
@@ -69,6 +80,22 @@ export class HandOverlay {
   private lastImageCheck = -Infinity;
   private blackSince = -Infinity;
   private probe?: CanvasRenderingContext2D;
+  private readonly diagnostics: HandDiagnostics = {
+    backend: "Starting",
+    frames: 0,
+    results: 0,
+    detections: 0,
+    inferenceMs: 0,
+    input: "Waiting",
+    status: null,
+    selfTest: "Not run",
+  };
+  private reportTime = -Infinity;
+  private noHandSince: number | null = null;
+  private inputWasBitmap = false;
+  private checking = false;
+  private checkEpoch = 0;
+  private backendResults = 0;
 
   constructor(
     private readonly host: HTMLElement,
@@ -95,8 +122,13 @@ export class HandOverlay {
         if (this.disposed || worker !== this.worker) return;
         clearTimeout(this.workDeadline);
         const reply = event.data;
-        if (reply.type === "ready") this.modelReady();
-        else if (reply.type === "result") this.accept(reply.result);
+        if (reply.type === "ready") {
+          this.diagnostics.backend = "Worker " + reply.delegate;
+          this.modelReady();
+        } else if (reply.type === "result") {
+          this.diagnostics.backend = "Worker " + reply.delegate;
+          this.accept(reply.result);
+        } else if (reply.type === "checked") this.finishCheck(reply.passed);
         else void this.startMainCPU();
       };
       const useCPU = () => {
@@ -117,6 +149,10 @@ export class HandOverlay {
   private async startMainCPU() {
     if (this.disposed || this.usingMain) return;
     this.usingMain = true;
+    if (this.checking) this.diagnostics.selfTest = "Retrying on CPU";
+    this.checkEpoch++;
+    this.checking = false;
+    this.diagnostics.backend = "Starting main CPU";
     this.ready = this.busy = false;
     this.worker?.terminate();
     this.worker = undefined;
@@ -149,8 +185,11 @@ export class HandOverlay {
       }
       clearTimeout(this.workDeadline);
       this.cpu = detector;
+      this.diagnostics.backend = "Main CPU";
       this.interval = 100;
       this.modelReady();
+      if (this.diagnostics.selfTest === "Retrying on CPU")
+        void this.checkDetector();
     } catch {
       this.fail("unavailable");
     }
@@ -162,12 +201,27 @@ export class HandOverlay {
 
   private modelReady() {
     this.ready = true;
-    this.setStatus("searching");
+    this.backendResults = 0;
+    // Loading a graph does not warm its kernels. Report readiness for live
+    // tracking only after the first real camera inference has completed.
+    this.report(true);
     this.armFrameDeadline();
+  }
+
+  private report(force = false) {
+    const now = performance.now();
+    if (!force && now - this.reportTime < 1000) return;
+    this.reportTime = now;
+    this.host.dispatchEvent?.(
+      new CustomEvent<HandDiagnostics>("wildfield-hand-diagnostics", {
+        detail: { ...this.diagnostics, status: this.status ?? null },
+      }),
+    );
   }
 
   private armFrameDeadline() {
     clearTimeout(this.frameDeadline);
+    if (this.busy || this.checking || !this.isVisible()) return;
     this.frameDeadline = window.setTimeout(() => {
       if (this.disposed || !this.ready || !this.isVisible()) return;
       this.clear();
@@ -175,11 +229,115 @@ export class HandOverlay {
     }, 4000);
   }
 
+  /** A camera with no hand and a silent inference failure both return empty
+   * lists. Run one known-positive image through the active transport and model.
+   * IMAGE mode isolates this control from VIDEO's previous hand rectangle. */
+  private async checkDetector() {
+    if (this.disposed || this.checking) return;
+    this.checking = true;
+    const epoch = ++this.checkEpoch;
+    const current = () => !this.disposed && epoch === this.checkEpoch;
+    this.diagnostics.selfTest = "Checking " + this.diagnostics.backend;
+    this.report(true);
+    clearTimeout(this.frameDeadline);
+    const image = new Image();
+    const abandon = () => {
+      if (!current()) return;
+      this.checkEpoch++;
+      this.checking = false;
+      this.diagnostics.selfTest = "Reference image unavailable";
+      this.report(true);
+      this.armFrameDeadline();
+    };
+    this.workDeadline = window.setTimeout(abandon, 12000);
+    try {
+      image.src = "/hand-reference.jpg";
+      await image.decode();
+    } catch {
+      if (current()) {
+        clearTimeout(this.workDeadline);
+        abandon();
+      }
+      return;
+    }
+    if (!current()) return;
+    clearTimeout(this.workDeadline);
+    this.workDeadline = window.setTimeout(() => this.finishCheck(false), 12000);
+    try {
+      if (this.worker) {
+        const surface =
+          this.inputWasBitmap && typeof OffscreenCanvas !== "undefined"
+            ? new OffscreenCanvas(image.width, image.height)
+            : document.createElement("canvas");
+        surface.width = image.width;
+        surface.height = image.height;
+        const context = surface.getContext("2d") as
+          | CanvasRenderingContext2D
+          | OffscreenCanvasRenderingContext2D
+          | null;
+        if (!context) throw new Error("Cannot draw hand control image");
+        context.drawImage(image, 0, 0);
+        if ("transferToImageBitmap" in surface) {
+          const pixels = surface.transferToImageBitmap();
+          try {
+            this.worker.postMessage({ type: "check", pixels }, [pixels]);
+          } catch (error) {
+            pixels.close();
+            throw error;
+          }
+        } else {
+          const pixels = context.getImageData(
+            0,
+            0,
+            surface.width,
+            surface.height,
+          );
+          this.worker.postMessage({ type: "check", pixels }, [
+            pixels.data.buffer,
+          ]);
+        }
+      } else if (this.cpu) {
+        const model = this.cpu;
+        await model.setOptions({ runningMode: "IMAGE" });
+        if (!current()) return;
+        const passed = model.detect(image).landmarks[0]?.length === 21;
+        await model.setOptions({ runningMode: "VIDEO" });
+        if (current()) this.finishCheck(passed);
+      }
+    } catch {
+      if (current()) this.finishCheck(false);
+    }
+  }
+
+  private finishCheck(passed: boolean) {
+    if (this.disposed || !this.checking) return;
+    clearTimeout(this.workDeadline);
+    this.checking = false;
+    this.checkEpoch++;
+    if (!passed && !this.usingMain) {
+      this.diagnostics.selfTest = "Retrying on CPU";
+      void this.startMainCPU();
+      return;
+    }
+    this.diagnostics.selfTest = passed
+      ? "Passed on " + this.diagnostics.backend
+      : "Failed on main CPU";
+    this.report(true);
+    if (!passed) this.fail("unavailable");
+    else {
+      // Restoring VIDEO recreates its graph. Give that first live inference
+      // the same warmup window as a newly opened camera.
+      this.backendResults = 0;
+      this.armFrameDeadline();
+    }
+  }
+
   wantsFrame(time: number): boolean {
     return (
       this.ready &&
       !this.disposed &&
       !this.busy &&
+      !this.checking &&
       this.isVisible() &&
       time - this.submittedTime >= this.interval
     );
@@ -201,6 +359,8 @@ export class HandOverlay {
     this.inferenceStarted = performance.now();
     this.submittedEpoch = this.epoch;
     this.register = register;
+    this.diagnostics.frames++;
+    this.diagnostics.input = fullWidth + " × " + fullHeight;
     try {
       const visible = crop ?? {
         x: 0,
@@ -267,16 +427,22 @@ export class HandOverlay {
       const dark =
         now - this.blackSince > 2300 && Number.isFinite(this.blackSince);
       if (dark) this.setStatus("no-frames");
-      else if (this.status === "no-frames") this.setStatus("searching");
-      this.armFrameDeadline();
+      else if (this.status === "no-frames")
+        this.setStatus(this.backendResults ? "searching" : "loading");
+      // The driver intentionally withholds frames while one inference is in
+      // flight. A cold GPU compile is a detector delay, not a camera outage.
+      clearTimeout(this.frameDeadline);
+      this.report();
 
       if (this.worker) {
         let pixels: ImageData | ImageBitmap;
         let transfers: Transferable[];
         if ("transferToImageBitmap" in input) {
+          this.inputWasBitmap = true;
           pixels = input.transferToImageBitmap();
           transfers = [pixels];
         } else {
+          this.inputWasBitmap = false;
           // The WebXR driver reuses its readback buffer next frame. Transfer
           // our own copy, bypassing the RGBA -> bitmap -> texture round trip.
           pixels =
@@ -299,7 +465,7 @@ export class HandOverlay {
         }
         this.workDeadline = window.setTimeout(
           () => void this.startMainCPU(),
-          5000,
+          this.backendResults === 0 ? 25000 : 6000,
         );
       } else if (this.cpu) {
         // A single deferred frame keeps the synchronous CPU inference outside
@@ -395,9 +561,14 @@ export class HandOverlay {
 
   private accept(result: HandLandmarkerResult) {
     this.busy = false;
+    this.backendResults++;
+    if (!this.disposed) this.armFrameDeadline();
     if (this.submittedEpoch !== this.epoch || this.disposed) return;
     const now = performance.now();
     const elapsed = now - this.inferenceStarted;
+    this.diagnostics.results++;
+    this.diagnostics.inferenceMs = Math.round(elapsed);
+    if (this.status === "loading") this.setStatus("searching");
     this.interval = this.usingMain
       ? Math.max(100, Math.min(500, elapsed * 3))
       : Math.max(1000 / 16, Math.min(190, elapsed));
@@ -409,6 +580,7 @@ export class HandOverlay {
           Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z),
       )
     ) {
+      this.noHandSince ??= now;
       this.misses++;
       if (this.misses >= (this.searchIndex ? 2 : 3)) {
         this.searchIndex = (this.searchIndex + 1) % 6;
@@ -416,8 +588,19 @@ export class HandOverlay {
         this.misses = 0;
       }
       if (now - this.lastSeen > 160) this.hide();
+      if (
+        this.status === "searching" &&
+        this.diagnostics.detections === 0 &&
+        this.diagnostics.selfTest === "Not run" &&
+        this.diagnostics.results >= 12 &&
+        now - this.noHandSince >= 3500
+      ) {
+        void this.checkDetector();
+      }
       return;
     }
+    this.noHandSince = null;
+    this.diagnostics.detections++;
     this.misses = 0;
     const region = this.region;
     const visible = points.map((p) => ({
@@ -461,6 +644,7 @@ export class HandOverlay {
     this.epoch++;
     this.searchIndex = this.misses = 0;
     this.focus = undefined;
+    this.noHandSince = null;
     this.hide();
   }
 
@@ -496,6 +680,7 @@ export class HandOverlay {
     if (status === this.status || this.disposed) return;
     this.status = status;
     this.onStatus?.(status);
+    this.report(true);
   }
 
   dispose(): void {

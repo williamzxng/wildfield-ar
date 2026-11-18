@@ -44,9 +44,10 @@ export class NativeHandCamera {
   );
   private readonly scene = new THREE.Scene();
   private readingSince: number | undefined;
+  private useAsyncRead = true;
+  private lastSyncRead = -Infinity;
   private closed = false;
   private generation = 0;
-  private missingSince: number | undefined;
   private imageData?: ImageData;
   private pixels = new Uint8Array(0);
 
@@ -58,8 +59,10 @@ export class NativeHandCamera {
   ) {
     this.quad.frustumCulled = false;
     this.scene.add(this.quad);
-    this.hands = new HandOverlay(overlay, report, () =>
-      this.session.visibilityState === "visible",
+    this.hands = new HandOverlay(
+      overlay,
+      report,
+      () => this.session.visibilityState === "visible",
     );
     this.hands.start();
     this.session.addEventListener("visibilitychange", this.visibility);
@@ -69,7 +72,6 @@ export class NativeHandCamera {
     // Hidden sessions can stop issuing XR frames altogether. Invalidate in-
     // flight results and restart the readback deadline on a visible session.
     this.generation++;
-    this.missingSince = undefined;
     if (this.readingSince !== undefined) this.readingSince = performance.now();
     this.hands.clear();
   };
@@ -81,24 +83,21 @@ export class NativeHandCamera {
         | (XRView & { camera?: CameraImage })
         | undefined;
       const image = view?.camera;
-      if (!image?.width || !image.height) {
-        this.missing(now);
-        return;
-      }
+      // The session can omit the camera for many seconds (system UI, camera
+      // warm-up, or a temporarily unavailable raw image). The detector reports
+      // stalled input on its own and resumes on the next usable frame.
+      if (!image?.width || !image.height) return;
       if (this.readingSince !== undefined) {
-        if (now - this.readingSince > 3500) this.unavailable();
-        return;
+        if (now - this.readingSince < 3500) return;
+        this.switchToSyncRead();
       }
+      if (!this.useAsyncRead && now - this.lastSyncRead < 100) return;
       if (!this.hands.wantsFrame(now)) return;
       // The Three XR manager only updates its cache on frames with a local
       // world pose. Read this viewer-space frame directly from the XR binding.
       const binding = this.renderer.xr.getBinding() as unknown as CameraBinding;
       const nativeTexture = binding.getCameraImage(image);
-      if (!nativeTexture) {
-        this.missing(now);
-        return;
-      }
-      this.missingSince = undefined;
+      if (!nativeTexture) return;
       const ratio = Math.min(1, 512 / Math.max(image.width, image.height));
       const width = Math.max(1, Math.round(image.width * ratio));
       const height = Math.max(1, Math.round(image.height * ratio));
@@ -116,13 +115,30 @@ export class NativeHandCamera {
       const previousTarget = renderer.getRenderTarget();
       const immersive = renderer.xr.enabled;
       const generation = this.generation;
-      this.readingSince = now;
       try {
         renderer.xr.enabled = false;
         renderer.setRenderTarget(this.target);
         this.cameraTexture.sourceTexture = nativeTexture;
         this.material.uniforms.cameraImage.value = this.cameraTexture;
         renderer.render(this.scene, this.camera);
+        if (!this.useAsyncRead) {
+          // On some WebGL drivers a PBO fence can remain pending despite new
+          // camera textures. Use a bounded-rate synchronous read for this session.
+          this.lastSyncRead = now;
+          const gl = renderer.getContext() as WebGL2RenderingContext;
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+          renderer.readRenderTargetPixels(
+            this.target,
+            0,
+            0,
+            width,
+            height,
+            this.pixels,
+          );
+          this.hands.submit(imageData, now);
+          return;
+        }
+        this.readingSince = now;
         // Issue the GPU copy while the camera image is valid. Only the small
         // owned output buffer is consumed asynchronously outside this XR frame.
         void renderer
@@ -138,7 +154,9 @@ export class NativeHandCamera {
             if (this.closed || generation !== this.generation) return;
             this.hands.submit(imageData, now);
           })
-          .catch(() => this.unavailable())
+          .catch(() => {
+            if (!this.closed && this.useAsyncRead) this.switchToSyncRead();
+          })
           .finally(() => {
             this.readingSince = undefined;
           });
@@ -153,9 +171,13 @@ export class NativeHandCamera {
     }
   }
 
-  private missing(now: number) {
-    this.missingSince ??= now;
-    if (now - this.missingSince > 2500) this.unavailable();
+  private switchToSyncRead() {
+    this.useAsyncRead = false;
+    this.readingSince = undefined;
+    this.generation++;
+    // An old async read may still resolve and write its original pixel buffer.
+    // Leave it its own storage rather than allowing it to overwrite a fresh frame.
+    this.imageData = undefined;
   }
 
   private unavailable() {

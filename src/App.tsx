@@ -12,6 +12,7 @@ import {
 import { NativeFloorAR } from "./ar/NativeFloorAR";
 import { CameraFloorAR } from "./ar/CameraFloorAR";
 import { HandCamera } from "./ar/HandCamera";
+import { HandTrackingDetails } from "./components/HandTrackingDetails";
 import type {
   FloorOptions,
   FloorSession,
@@ -287,15 +288,18 @@ export default function App() {
                   <Leaf size={16} /> Mossprout
                 </div>
               )}
-              {!busy && (
-                <div
-                  className="hand-indicator"
-                  role="status"
-                  aria-live="polite"
-                >
-                  <Hand size={15} aria-hidden />
-                  {handLabels[hand]}
-                </div>
+              {view !== "ending" && (
+                <HandTrackingDetails
+                  root={overlay}
+                  label={handLabels[hand]}
+                  mode={
+                    handOnly
+                      ? "Rear camera"
+                      : driver === "native"
+                        ? "WebXR"
+                        : "Camera AR"
+                  }
+                />
               )}
               <button
                 className="end-ar"

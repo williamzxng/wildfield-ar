@@ -22,7 +22,9 @@ Android Chrome uses WebXR hit testing when available. Native floor tracking requ
 
 The native WebXR path requests optional passthrough camera access. It samples the AR view's camera texture before drawing Mossprout. If the browser withholds that texture, the app offers to switch to the camera-based tracker. Switching starts a new session and requires placing Mossprout again. [WebXR Raw Camera Access](https://immersive-web.github.io/raw-camera-access/)
 
-The direct hand camera samples the visible crop of the video at each new camera frame. The camera-based floor tracker samples the upright camera image before drawing the creature. A dedicated worker runs the self-hosted MediaPipe Hand Landmarker, with a CPU fallback if the worker cannot deliver poses. Camera images are processed locally.
+The direct hand camera samples the visible crop when the browser presents a new video frame. If presentation callbacks stop, it checks the video playback counter for fresh frames. The camera-based floor tracker samples the upright camera image before drawing the creature. A dedicated worker runs the self-hosted MediaPipe Hand Landmarker with CPU inference by default. This keeps inference off the main thread and leaves the GPU available for drawing. Camera images are processed locally.
+
+Tap the hand status at the top of the camera view for the image dimensions, number of processed frames and detections, active detector, and reference hand test result. **Copy report** copies those readings locally for troubleshooting. The app uses an included reference hand image to check a detector that repeatedly misses and can switch to CPU inference when the check fails.
 
 Image-space landmarks keep the glove registered to the visible hand. Relative depth from the world landmarks drives wrist orientation and finger flexion. The model has a short cuff and five articulated fingers. Absolute hand distance and elbow position are outside the detector's measurements. [MediaPipe Hand Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker?tab=Web)
 

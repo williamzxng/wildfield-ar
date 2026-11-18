@@ -20,17 +20,26 @@ self.onmessage = async ({ data }) => {
       vision = await import(/* @vite-ignore */ data.sdk);
       files = await vision.FilesetResolver.forVisionTasks("/vision");
       try {
-        model = await loadModel("GPU");
-        usingGPU = true;
-      } catch {
+        // Keep live inference off the UI thread without competing with the
+        // immersive renderer for shader compilation and per-frame GPU work.
         model = await loadModel("CPU");
         usingGPU = false;
+      } catch {
+        model = await loadModel("GPU");
+        usingGPU = true;
       }
-      self.postMessage({ type: "ready" });
+      self.postMessage({ type: "ready", delegate: usingGPU ? "GPU" : "CPU" });
       return;
     }
     const { pixels, time } = data;
     try {
+      if (data.type === "check") {
+        await model.setOptions({ runningMode: "IMAGE" });
+        const passed = model.detect(pixels).landmarks[0]?.length === 21;
+        await model.setOptions({ runningMode: "VIDEO" });
+        self.postMessage({ type: "checked", passed });
+        return;
+      }
       let result;
       try {
         result = model.detectForVideo(pixels, time);
@@ -44,6 +53,7 @@ self.onmessage = async ({ data }) => {
       const { landmarks, worldLandmarks, handedness } = result;
       self.postMessage({
         type: "result",
+        delegate: usingGPU ? "GPU" : "CPU",
         result: { landmarks, worldLandmarks, handedness },
       });
     } finally {

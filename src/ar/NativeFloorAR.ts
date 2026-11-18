@@ -269,7 +269,14 @@ export class NativeFloorAR implements FloorSession {
       scene.add(anchorRoot, marker);
       const camera = new THREE.PerspectiveCamera();
       if (this.options.onHandStatus) {
-        if (session.enabledFeatures?.includes("camera-access")) {
+        // Chrome shipped camera access before it exposed enabledFeatures.
+        // On those versions XRView.camera is the per-frame capability check.
+        const canReadCamera =
+          typeof XRWebGLBinding !== "undefined" &&
+          "getCameraImage" in XRWebGLBinding.prototype &&
+          (!session.enabledFeatures ||
+            session.enabledFeatures.includes("camera-access"));
+        if (canReadCamera) {
           this.handCamera = new NativeHandCamera(
             renderer,
             session,
@@ -358,7 +365,9 @@ export class NativeFloorAR implements FloorSession {
   private overlayClick = (event: MouseEvent) => {
     if (
       !(event.target instanceof Element) ||
-      event.target.closest("button,a,input,select,[role=button]")
+      event.target.closest(
+        "button,a,input,select,details,textarea,[role=button]",
+      )
     )
       return;
     this.place();
