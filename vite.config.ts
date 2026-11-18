@@ -30,10 +30,41 @@ function localVisionRuntime(): Plugin {
     },
   };
 }
+
+// Keep the vendor-distributed runtime byte-for-byte intact. Only SLAM is used.
+function localWorldTracking(): Plugin {
+  const dir = resolve("node_modules/@8thwall/engine-binary/dist");
+  const files: Record<string, string> = {
+    "xr.js": "text/javascript",
+    "xr-slam.js": "text/javascript",
+    "resources/powered-by.svg": "image/svg+xml",
+    LICENSE: "text/plain; charset=utf-8",
+  };
+  return {
+    name: "local-world-tracking",
+    configureServer(server) {
+      server.middlewares.use("/ar-engine", (req, res, next) => {
+        const name = req.url?.split("?")[0].slice(1) ?? "";
+        if (!Object.hasOwn(files, name)) return next();
+        res.setHeader("Content-Type", files[name]);
+        createReadStream(resolve(dir, name)).pipe(res);
+      });
+    },
+    generateBundle() {
+      for (const name of Object.keys(files)) {
+        this.emitFile({
+          type: "asset",
+          fileName: "ar-engine/" + name,
+          source: readFileSync(resolve(dir, name)),
+        });
+      }
+    },
+  };
+}
 const cert = process.env.WILDFIELD_TLS_CERT;
 const key = process.env.WILDFIELD_TLS_KEY;
 export default defineConfig({
-  plugins: [react(), localVisionRuntime()],
+  plugins: [react(), localVisionRuntime(), localWorldTracking()],
   server: {
     https:
       cert && key

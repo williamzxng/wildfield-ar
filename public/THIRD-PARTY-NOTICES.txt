@@ -1,3 +1,11 @@
+8th Wall XR Engine
+
+Created by Niantic Spatial, Inc. Copyright © 2026 Niantic Spatial, Inc.
+All rights reserved. The original 8th Wall XR Engine binary is licensed under
+the XR Engine License Agreement. Section 4 disclaims warranties. The full
+agreement is included at /ar-engine/LICENSE and is available at
+https://github.com/8thwall/engine/blob/main/LICENSE .
+
 React
 
 MIT License

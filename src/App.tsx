@@ -1,562 +1,288 @@
 import { useEffect, useRef, useState } from "react";
-import { Scan, Target, X } from "lucide-react";
-import { GameRuntime, type GameSnapshot } from "./game/runtime";
-import type { BallKind, ForceResult } from "./game/encounter";
-import { CameraFeed } from "./input/camera";
-import type { HandStatus, HandTracker } from "./input/hand";
-import { followFloor } from "./input/floor";
-import { drawLandmarks } from "./components/landmarks";
-import { EncounterView } from "./components/EncounterView";
-import { Dialog } from "./components/Dialog";
+import {
+  ArrowUpRight,
+  Crosshair,
+  Leaf,
+  Move,
+  RotateCcw,
+  ScanLine,
+  X,
+} from "lucide-react";
+import { NativeFloorAR } from "./ar/NativeFloorAR";
+import { CameraFloorAR } from "./ar/CameraFloorAR";
+import type { FloorOptions, FloorSession, FloorStatus } from "./ar/types";
+import "./floor-view.css";
 
-type Mode = "touch" | "hand";
-type CameraState = "requesting" | "live" | "blocked" | "practice";
-const initial: GameSnapshot = {
-  phase: "ready",
-  kind: "standard",
-  style: null,
-  speed: 0,
-  position: [0, 0, 0],
-  velocity: [0, 0, 0],
-  collision: "none",
-  probability: null,
-  shake: 0,
-  fps: 0,
-  xr: false,
-};
-const phaseText = {
-  ready: "Ready to throw",
-  held: "Ball held",
-  thrown: "Ball in flight",
-  missed: "Missed! Try again",
-  impact: "Direct hit!",
-  absorbing: "Absorbing",
-  landing: "Ball landing",
-  shaking: "Capture in progress",
-  success: "Creature Captured!",
-  escaped: "Oh no! It escaped!",
-  placing: "Tap a detected floor to place Mossprout",
-};
-const vec = (v: number[]) => v.map((n) => n.toFixed(2)).join(", ");
+type View = "idle" | "starting" | "ending" | "error" | FloorStatus;
+type Driver = "native" | "camera";
 
-function Toggle({
-  label,
-  value,
-  change,
-}: {
-  label: string;
-  value: boolean;
-  change: (v: boolean) => void;
-}) {
-  return (
-    <label className="toggle-row">
-      <span>{label}</span>
-      <input
-        type="checkbox"
-        checked={value}
-        onChange={(e) => change(e.target.checked)}
-      />
-    </label>
-  );
+function startError(cause: unknown) {
+  if (cause instanceof DOMException) {
+    if (cause.name === "NotAllowedError" || cause.name === "SecurityError")
+      return "Chrome needs permission to use your camera and AR sensors. Allow access in this site's settings, then try again.";
+    if (cause.name === "NotReadableError")
+      return "Your camera is busy. Close any other camera app and try again.";
+    if (cause.name === "NotSupportedError")
+      return "Native floor tracking is unavailable on this device. Try camera tracking instead.";
+  }
+  return cause instanceof Error
+    ? cause.message
+    : "Floor tracking could not start. Try again in your phone's browser.";
 }
 
 export default function App() {
-  const [snap, setSnap] = useState<GameSnapshot>(initial);
-  const [cameraState, setCameraState] = useState<CameraState>("requesting");
-  const [cameraIssue, setCameraIssue] = useState("");
-  const [notice, setNotice] = useState("");
-  const [mode, setMode] = useState<Mode>("hand");
-  const [wheel, setWheel] = useState(true);
-  const [hand, setHand] = useState<HandStatus | null>(null);
-  const [trackingLoad, setTrackingLoad] = useState(false);
-  const [panel, setPanel] = useState<"settings" | null>(null);
-  const [supportedXR, setSupportedXR] = useState(false);
-  const [sound, setSound] = useState(true);
-  const [preview, setPreview] = useState(false);
-  const [debug, setDebug] = useState(false);
-  const [landmarks, setLandmarks] = useState(false);
-  const [scale, setScale] = useState(1);
-  const [offsetX, setOffsetX] = useState(0);
-  const [offsetY, setOffsetY] = useState(0);
-  const [sensitivity, setSensitivity] = useState(1);
-  const [force, setForce] = useState<ForceResult>("auto");
-  const [sceneFailed, setSceneFailed] = useState(false);
-  const [floorGeneration, reseedFloor] = useState(0);
-  const [hovered, setHovered] = useState<BallKind | null>(null);
-  const root = useRef<HTMLDivElement>(null);
-  const sceneHost = useRef<HTMLDivElement>(null);
-  const video = useRef<HTMLVideoElement>(null);
-  const skeleton = useRef<HTMLCanvasElement>(null);
-  const game = useRef<GameRuntime | null>(null);
-  const camera = useRef<CameraFeed | null>(null);
-  const tracker = useRef<HandTracker | null>(null);
-  const operation = useRef(0);
-  const flags = useRef({
-    wheel,
-    panel,
-    landmarks,
-    sensitivity,
-    phase: snap.phase,
-  });
-  flags.current = { wheel, panel, landmarks, sensitivity, phase: snap.phase };
-  const live = cameraState === "live";
-  const interactive = snap.phase === "ready" || snap.phase === "held";
-  const viewMode = snap.xr ? "WebXR" : live ? "Camera" : "Practice";
+  const host = useRef<HTMLDivElement>(null);
+  const overlay = useRef<HTMLDivElement>(null);
+  const session = useRef<FloorSession | null>(null);
+  const generation = useRef(0);
+  const [view, setView] = useState<View>("idle");
+  const [driver, setDriver] = useState<Driver>("native");
+  const [supported, setSupported] = useState<boolean | null>(null);
+  const [message, setMessage] = useState("");
+  const [waitingHint, setWaitingHint] = useState(false);
 
-  function setWheelOpen(open: boolean) {
-    flags.current.wheel = open;
-    game.current?.configure({ armed: !open });
-    setWheel(open);
-    setHovered(null);
-  }
-  function choose(kind: BallKind) {
-    const phase = flags.current.phase;
-    if (phase !== "ready" && phase !== "held") return;
-    game.current?.select(kind);
-    setWheelOpen(false);
-  }
-  function wheelChoice(x: number, y: number): BallKind | null {
-    const bounds = sceneHost.current?.getBoundingClientRect();
-    if (!bounds) return null;
-    const px = bounds.left + x * bounds.width,
-      py = bounds.top + y * bounds.height;
-    let closest: BallKind | null = null,
-      distance = Infinity;
-    for (const button of root.current?.querySelectorAll<HTMLElement>(
-      "[data-wheel-ball]",
-    ) ?? []) {
-      const b = button.getBoundingClientRect();
-      if (!b.width) continue;
-      const kind = button.dataset.wheelBall as BallKind;
-      if (px >= b.left && px <= b.right && py >= b.top && py <= b.bottom)
-        return kind;
-      const dx = Math.abs(px - (b.left + b.width / 2));
-      if (dx < distance) {
-        closest = kind;
-        distance = dx;
-      }
-    }
-    return closest;
-  }
-  function practice() {
-    operation.current++;
-    camera.current?.stop();
-    setCameraState("practice");
-    setMode("touch");
-    setNotice("");
-    setCameraIssue("");
-    game.current?.clearFloorSample();
-    game.current?.cancel();
-  }
-  async function cameraOn() {
-    const op = ++operation.current;
-    setCameraState("requesting");
-    setNotice("");
-    setCameraIssue("");
-    try {
-      await camera.current!.start();
-      if (op !== operation.current) return;
-      setMode("hand");
-      setCameraState("live");
-    } catch (e) {
-      if (op !== operation.current) return;
-      setCameraState("blocked");
-      setMode("touch");
-      setCameraIssue(
-        e instanceof Error ? e.message : "The camera could not start.",
-      );
-    }
-  }
-  function reset() {
-    game.current?.reset();
-    game.current?.clearFloorSample();
-    reseedFloor((n) => n + 1);
-    setWheelOpen(true);
-    setNotice("");
-  }
-  function selectMode(next: Mode) {
-    game.current?.cancel();
-    if (next === "hand" && !live) {
-      void cameraOn();
-      setPanel(null);
-      return;
-    }
-    setMode(next);
-    setNotice("");
-  }
   useEffect(() => {
-    const feed = new CameraFeed(video.current!, (message) => {
-      operation.current++;
-      setCameraState("blocked");
-      setCameraIssue(message);
-      setMode("touch");
-    });
-    camera.current = feed;
-    try {
-      game.current = new GameRuntime(sceneHost.current!, setSnap);
-      game.current.configure({ armed: false });
-    } catch {
-      setSceneFailed(true);
-    }
-    navigator.xr
-      ?.isSessionSupported("immersive-ar")
-      .then(setSupportedXR)
-      .catch(() => {});
-    void cameraOn();
-    const leave = () => {
-      operation.current++;
-      feed.stop();
-      setCameraState("practice");
-      setMode("touch");
+    let mounted = true;
+    const xr = navigator.xr;
+    const finish = (native: boolean) => {
+      if (mounted) {
+        setSupported(native);
+        setDriver(native ? "native" : "camera");
+      }
     };
-    const resume = (event: PageTransitionEvent) => {
-      if (event.persisted) void cameraOn();
+    // Support detection happens before the button is enabled. requestSession
+    // must still be called synchronously inside the subsequent click handler.
+    let settled = false;
+    const resolved = (value: boolean) => {
+      if (!settled) {
+        settled = true;
+        finish(value);
+      }
+    };
+    const timeout = window.setTimeout(() => resolved(!!xr), 3000);
+    if (xr)
+      xr.isSessionSupported("immersive-ar").then(resolved, () =>
+        resolved(false),
+      );
+    else resolved(false);
+    const leave = () => {
+      ++generation.current;
+      const current = session.current;
+      session.current = null;
+      current?.dispose();
+      if (mounted) setView("idle");
     };
     window.addEventListener("pagehide", leave);
-    window.addEventListener("pageshow", resume);
     return () => {
-      operation.current++;
-      feed.stop();
-      game.current?.dispose();
-      game.current = null;
+      mounted = false;
+      clearTimeout(timeout);
       window.removeEventListener("pagehide", leave);
-      window.removeEventListener("pageshow", resume);
+      leave();
     };
   }, []);
   useEffect(() => {
-    game.current?.configure({
-      sound,
-      preview,
-      scale,
-      offsetX,
-      offsetY,
-      force,
-      sensitivity,
-    });
-    if (tracker.current) tracker.current.sensitivity = sensitivity;
-  }, [sound, preview, scale, offsetX, offsetY, force, sensitivity]);
-  useEffect(() => {
-    const runtime = game.current;
-    if (!live || snap.xr || !runtime) return;
-    return followFloor(
-      video.current!,
-      sceneHost.current!,
-      () => runtime.floorSample(),
-      (x, y) => runtime.setFloorSample(x, y),
-    );
-  }, [live, snap.xr, floorGeneration, scale, offsetX, offsetY]);
-  useEffect(() => {
-    if (!live || mode !== "hand" || snap.xr) return;
-    let disposed = false,
-      instance: HandTracker | undefined;
-    const fail = (message: string) => {
-      if (!disposed) {
-        setNotice(message + " You can tap and swipe to throw.");
-        setMode("touch");
-      }
-    };
-    setTrackingLoad(true);
-    void (async () => {
-      const { HandTracker } = await import("./input/hand");
-      if (disposed) return;
-      instance = new HandTracker(
-        video.current!,
-        {
-          grab: (x, y, t, angle) => {
-            if (flags.current.panel) return;
-            if (flags.current.wheel) {
-              const kind = wheelChoice(x, y);
-              if (!kind) return;
-              choose(kind);
-            }
-            game.current?.grab(x, y, t, angle);
-          },
-          move: (...p) => {
-            if (!flags.current.panel && !flags.current.wheel)
-              game.current?.move(...p);
-          },
-          release: (...p) => {
-            if (!flags.current.panel && !flags.current.wheel)
-              game.current?.release(...p);
-          },
-          cancel: () => game.current?.cancelHand(),
-          update: (status) => {
-            if (disposed) return;
-            setHand(status);
-            if (flags.current.wheel && status.detected) {
-              const [a, b] = [status.points[4], status.points[8]];
-              setHovered(wheelChoice((a.x + b.x) / 2, (a.y + b.y) / 2));
-            } else setHovered(null);
-            if (flags.current.landmarks && skeleton.current)
-              drawLandmarks(skeleton.current, status.points, status.pinch);
-          },
-          error: fail,
-        },
-        sceneHost.current!,
-      );
-      tracker.current = instance;
-      instance.sensitivity = flags.current.sensitivity;
-      await instance.start();
-    })()
-      .catch((e) =>
-        fail(e instanceof Error ? e.message : "Hand tracking could not start."),
-      )
-      .finally(() => {
-        if (!disposed) setTrackingLoad(false);
-      });
-    return () => {
-      disposed = true;
-      instance?.stop();
-      tracker.current = null;
-      game.current?.cancelHand();
-      setHand(null);
-      setHovered(null);
-      setTrackingLoad(false);
-    };
-  }, [live, mode, snap.xr]);
-  useEffect(() => {
-    if (panel) game.current?.cancel();
-  }, [panel]);
+    setWaitingHint(false);
+    if (view !== "scanning") return;
+    const timer = setTimeout(() => setWaitingHint(true), 10000);
+    return () => clearTimeout(timer);
+  }, [view]);
 
-  async function enterXR() {
-    const wasLive = live;
-    practice();
-    setPanel(null);
-    setWheelOpen(true);
-    let restored = false;
-    const restore = () => {
-      if (wasLive && !restored) {
-        restored = true;
-        return cameraOn();
-      }
+  function end() {
+    const current = session.current;
+    if (!current) return;
+    ++generation.current;
+    session.current = null;
+    setView("ending");
+    void current
+      .stop()
+      .catch(() => {})
+      .finally(() => {
+        current.dispose();
+        setView("idle");
+        setMessage("");
+      });
+  }
+
+  function start(method: Driver) {
+    if (session.current || !host.current || !overlay.current) return;
+    if (!window.isSecureContext) {
+      setMessage("Open this page over HTTPS to use floor tracking.");
+      setView("error");
+      return;
+    }
+    const id = ++generation.current;
+    setMessage("");
+    setDriver(method);
+    setView("starting");
+    const fail = (reason: string) => {
+      if (id !== generation.current) return;
+      ++generation.current;
+      const current = session.current;
+      session.current = null;
+      current?.dispose();
+      setMessage(reason);
+      setView("error");
+    };
+    let started = false;
+    const options: FloorOptions = {
+      host: host.current,
+      overlay: overlay.current,
+      onStatus: (status) => {
+        if (id === generation.current) setView(status);
+      },
+      onEnd: () => {
+        if (id !== generation.current || !started) return;
+        ++generation.current;
+        const current = session.current;
+        session.current = null;
+        current?.dispose();
+        setView("idle");
+      },
+      onError: fail,
     };
     try {
-      await game.current!.enterXR(root.current!, () => {
-        void restore();
-      });
-    } catch (e) {
-      await restore();
-      setNotice(
-        e instanceof Error ? e.message : "Surface tracking could not start.",
-      );
+      const next =
+        method === "native"
+          ? new NativeFloorAR(options)
+          : new CameraFloorAR(options);
+      session.current = next;
+      void next
+        .start()
+        .then(() => {
+          if (id !== generation.current) return;
+          started = true;
+          setView((current) => (current === "starting" ? "scanning" : current));
+        })
+        .catch((cause) => fail(startError(cause)));
+    } catch (cause) {
+      fail(startError(cause));
     }
   }
-  const cursor = hand?.detected
-    ? {
-        x: (hand.points[4].x + hand.points[8].x) / 2,
-        y: (hand.points[4].y + hand.points[8].y) / 2,
-        pinch: hand.pinch,
-      }
-    : null;
-  let message = phaseText[snap.phase];
-  if (snap.phase === "placing") message = "Point your camera at a level floor";
-  if (snap.phase === "ready") {
-    if (trackingLoad) message = "Starting hand tracking · tap to play";
-    else if (wheel)
-      message = cursor
-        ? "Move to choose · pinch to grab"
-        : "Tap a ball to pick it up";
-    else
-      message =
-        mode === "hand"
-          ? "Pinch to hold · flick to throw"
-          : "Swipe the ball toward Mossprout";
-  }
-  if (snap.phase === "held") message = "Flick toward Mossprout and release";
-  if (snap.phase === "shaking") message = `Shake ${snap.shake} of 3`;
-  if (snap.phase === "thrown" && snap.style)
-    message = snap.style[0].toUpperCase() + snap.style.slice(1) + " throw";
+
+  const intro = view === "idle" || view === "error";
+  const busy = view === "starting" || view === "ending";
   return (
-    <div ref={root} className="game-root">
-      <EncounterView
-        videoRef={video}
-        sceneRef={sceneHost}
-        overlayRef={skeleton}
-        cameraState={cameraState}
-        xr={snap.xr}
-        wheelOpen={wheel && interactive}
-        selected={snap.kind}
-        phase={snap.phase}
-        message={message}
-        notice={
-          sceneFailed
-            ? "The 3D renderer could not start. Reload in Safari or Chrome."
-            : notice || cameraIssue
-        }
-        input={mode}
-        handCursor={panel ? null : cursor}
-        hovered={hovered}
-        showLandmarks={landmarks && mode === "hand"}
-        onChoose={choose}
-        onWheel={() => {
-          game.current?.cancel();
-          setWheelOpen(true);
-        }}
-        onCamera={() => void cameraOn()}
-        onPractice={practice}
-        onReset={reset}
-        onSettings={() => setPanel("settings")}
-        onDismissNotice={() => {
-          setNotice("");
-          setCameraIssue("");
+    <main
+      className="floor-app"
+      data-floor-state={view}
+      data-floor-driver={driver}
+    >
+      <div
+        ref={host}
+        className="ar-stage"
+        onClick={() => {
+          if (driver === "camera" && view === "ready") session.current?.place();
         }}
       />
-      {panel === "settings" && (
-        <Dialog title="Encounter settings" onClose={() => setPanel(null)}>
-          <div className="settings-body">
-            <label className="toggle-row">
-              Input
-              <select
-                value={mode}
-                disabled={snap.xr}
-                onChange={(e) => selectMode(e.target.value as Mode)}
+      <div ref={overlay} className={"floor-overlay" + (intro ? " intro" : "")}>
+        {intro ? (
+          <div className="welcome">
+            <div className="wordmark">
+              <img src="/mark.svg" alt="" />
+              Wildfield
+            </div>
+            <img
+              className="welcome-sprite"
+              src="/mossprout.png"
+              alt="Mossprout, a green woodland creature"
+            />
+            <div className="launch-copy">
+              <h1>Place Mossprout</h1>
+              <p>Find a patch of floor and bring Mossprout into your room.</p>
+              {message && (
+                <p className="floor-error" role="alert">
+                  {message}
+                </p>
+              )}
+              <button
+                className="start-ar"
+                disabled={supported === null}
+                onClick={() => start(driver)}
               >
-                <option value="touch">Touch</option>
-                <option value="hand">Hand + touch</option>
-              </select>
-            </label>
-            <p>
-              Point the rear camera toward the floor. Move your hand sideways to
-              highlight a ball, then pinch to pick it up. Flick toward Mossprout
-              and open your fingers to throw. You can also tap a ball and swipe.
-            </p>
-            <button
-              className="secondary"
-              onClick={() => {
-                setPanel(null);
-                snap.xr
-                  ? void game.current?.endXR()
-                  : live
-                    ? practice()
-                    : void cameraOn();
-              }}
-            >
-              {snap.xr
-                ? "Leave surface tracking"
-                : live
-                  ? "Switch to practice"
-                  : "Start camera"}
-            </button>
-            <Toggle label="Sound effects" value={sound} change={setSound} />
-            <Toggle
-              label="Trajectory preview"
-              value={preview}
-              change={setPreview}
-            />
-            <Toggle
-              label="Show hand landmarks"
-              value={landmarks}
-              change={setLandmarks}
-            />
-            <label className="range-row">
-              Gesture sensitivity
-              <input
-                type="range"
-                min=".65"
-                max="1.5"
-                step=".05"
-                value={sensitivity}
-                onChange={(e) => setSensitivity(+e.target.value)}
-              />
-            </label>
-            <details>
-              <summary>Ground placement</summary>
-              <p>
-                Camera mode follows visible floor texture during small
-                movements. A patterned floor works best. Surface tracking uses
-                WebXR on supported phones.
-              </p>
-              {(
-                [
-                  ["Size", scale, setScale, 0.65, 1.35],
-                  ["Horizontal", offsetX, setOffsetX, -1.2, 1.2],
-                  ["Vertical", offsetY, setOffsetY, -0.6, 0.6],
-                ] as const
-              ).map(([label, value, update, min, max]) => (
-                <label className="range-row" key={label}>
-                  {label}
-                  <input
-                    type="range"
-                    min={min}
-                    max={max}
-                    step=".05"
-                    value={value}
-                    onChange={(e) => update(+e.target.value)}
-                  />
-                </label>
-              ))}
-              {supportedXR && (
-                <button className="secondary" onClick={() => void enterXR()}>
-                  <Scan />
-                  Start surface tracking
+                <ScanLine size={21} />
+                {view === "error" ? "Try again" : "Start AR"}
+                <ArrowUpRight size={18} />
+              </button>
+              {view === "error" && (driver === "native" || supported) && (
+                <button
+                  className="alternate-ar"
+                  onClick={() =>
+                    start(driver === "native" ? "camera" : "native")
+                  }
+                >
+                  {driver === "native"
+                    ? "Use camera tracking"
+                    : "Use native AR"}
                 </button>
               )}
-            </details>
-            <button
-              className="secondary"
-              onClick={() => {
-                setPanel(null);
-                reset();
-              }}
-            >
-              Restart encounter
-            </button>
-            <details>
-              <summary>Developer tools</summary>
-              <Toggle
-                label="Show live statistics"
-                value={debug}
-                change={setDebug}
-              />
-              <label className="toggle-row">
-                Capture outcome
-                <select
-                  value={force}
-                  onChange={(e) => setForce(e.target.value as ForceResult)}
+              <div>
+                <a
+                  href="/THIRD-PARTY-NOTICES.txt"
+                  target="_blank"
+                  rel="noreferrer"
                 >
-                  <option value="auto">Probability</option>
-                  <option value="success">Force success</option>
-                  <option value="failure">Force escape</option>
-                </select>
-              </label>
-              <button
-                className="secondary"
-                disabled={!interactive}
-                onClick={() => {
-                  setPanel(null);
-                  choose(snap.kind);
-                  game.current?.simulate();
-                }}
-              >
-                <Target />
-                Simulate throw
-              </button>
-            </details>
+                  Software credits
+                </a>
+              </div>
+            </div>
           </div>
-        </Dialog>
-      )}
-      {debug && !panel && (
-        <aside className="debug">
-          <button aria-label="Close statistics" onClick={() => setDebug(false)}>
-            <X size={14} />
-          </button>
-          <b>Live statistics</b>
-          <pre>
-            {[
-              `${snap.phase.toUpperCase()} · ${snap.fps.toFixed(0)} fps`,
-              `${viewMode} / ${mode}`,
-              `Hand   ${hand?.detected ? "yes" : "no"} · pinch ${hand?.pinch ? "yes" : "no"}`,
-              `Handedness confidence ${hand?.detected ? Math.round(hand.confidence * 100) + "%" : "—"}`,
-              `Hand speed ${(hand?.speed ?? 0).toFixed(2)} view/s`,
-              `Ball   ${vec(snap.position)}`,
-              `Vel.   ${vec(snap.velocity)}`,
-              `Throw  ${snap.style ?? "—"} / ${snap.speed.toFixed(1)} units/s`,
-              `Hit    ${snap.collision}`,
-              `Chance ${snap.probability == null ? "—" : Math.round(snap.probability * 100) + "%"} · Shake ${snap.shake}`,
-            ].join("\n")}
-          </pre>
-        </aside>
-      )}
-    </div>
+        ) : (
+          <>
+            <header className="floor-top">
+              <div className="creature-name">
+                <Leaf size={16} /> Mossprout
+              </div>
+              <button
+                className="end-ar"
+                onClick={end}
+                aria-label="End AR"
+                disabled={view === "ending"}
+              >
+                <X size={18} />
+              </button>
+            </header>
+            <div className="floor-actions">
+              <div role="status" aria-live="polite" className="floor-status">
+                {view === "starting"
+                  ? "Starting floor tracking…"
+                  : view === "ending"
+                    ? "Closing camera…"
+                    : view === "scanning"
+                      ? waitingHint
+                        ? "Try a brighter floor with visible texture. Move slowly sideways."
+                        : "Point at the floor and move your phone slowly side to side."
+                      : view === "lost"
+                        ? "Tracking paused. Point back at the same patch of floor."
+                        : view === "ready"
+                          ? "Floor found"
+                          : "Mossprout placed"}
+              </div>
+              {view === "ready" && (
+                <button
+                  className="place-button"
+                  onClick={() => session.current?.place()}
+                >
+                  <Crosshair size={19} />
+                  Place here
+                </button>
+              )}
+              {(view === "placed" || view === "lost") && (
+                <button
+                  className="reposition"
+                  onClick={() => session.current?.reposition()}
+                >
+                  <RotateCcw size={14} />
+                  Reposition
+                </button>
+              )}
+              {view === "scanning" && (
+                <Move className="scan-motion" size={22} aria-hidden />
+              )}
+              {busy && <span className="loading-dot" aria-hidden />}
+            </div>
+          </>
+        )}
+      </div>
+    </main>
   );
 }

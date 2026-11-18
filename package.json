@@ -11,6 +11,7 @@
     "preview": "vite preview --host 0.0.0.0"
   },
   "dependencies": {
+    "@8thwall/engine-binary": "1.0.0",
     "@fontsource-variable/dm-sans": "^5.3.0",
     "@mediapipe/tasks-vision": "0.10.32",
     "lucide-react": "^0.468.0",
