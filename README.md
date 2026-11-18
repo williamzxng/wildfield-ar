@@ -1,12 +1,12 @@
 # Wildfield AR
 
-Place Mossprout on the floor, pinch one of three capture balls, and flick it toward the creature. The rear camera tracks the floor and your hand in the same encounter.
+Place Mossprout on the floor, pick up the red-and-white capture ball, and flick it toward the creature. The rear camera tracks the floor and your hand in the same encounter.
 
 ## Try it on Android
 
 1. Open [Wildfield AR](https://wildfield-ar.fengzeng256869.chatgpt.site) in Android Chrome. Tap **Place Mossprout** and allow camera access. Aim at a textured patch of floor and tap **Place here** when the ring appears.
-2. Three balls appear in front of Mossprout and hand tracking starts. Bring your wrist and fingertips into view, line up your thumb and index finger with a ball, and pinch to pick it up.
-3. Keep the pinch closed while aiming. Flick your hand toward Mossprout and open your fingers during the motion. A hit draws Mossprout inside the ball, which lands and shakes. A miss or escape gives you another try.
+2. One ball appears in front of Mossprout. Bring your thumb and index finger near it in the camera view and pinch. You can also approach with your fingers already pinched. The ball draws toward your hand as you get close.
+3. Keep the pinch closed to carry it. Give a short flick toward Mossprout and open your fingers. A gentle opening sets the ball down. On a hit the ball absorbs Mossprout, lands and shakes. A catch ends with a flourish. A miss or escape gives you another try.
 4. After a catch, tap **Catch another** to play again at the same spot. **Reposition** lets you choose a new floor location. **Track my hand** on the opening screen is a separate practice mode with one floating ball.
 
 Android Chrome uses WebXR hit testing when available. Native floor tracking requires an ARCore-supported phone with Google Play Services for AR installed and enabled. If native startup fails, tapping **Place Mossprout** again starts a camera-based world tracking session. On mobile browsers without immersive AR the app tries this camera path directly. [Google's WebXR requirements](https://developers.google.com/ar/develop/webxr/requirements)

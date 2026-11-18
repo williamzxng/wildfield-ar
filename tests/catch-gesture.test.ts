@@ -27,17 +27,24 @@ function fixture() {
   const grabbed: BallKind[] = [],
     moved: number[][] = [];
   const releases: { x: number; y: number; motion: CatchMotion | null }[] = [];
+  const sizes: number[] = [];
+  const hints: number[] = [];
   let cancellations = 0;
   const g = new CatchGesture({
     targets: () => targets,
+    magnet: (_kind, _x, _y, strength) => {
+      hints.push(strength);
+    },
     grab: (kind) => {
       grabbed.push(kind);
     },
-    move: (x, y) => {
+    move: (x, y, size) => {
       moved.push([x, y]);
+      if (size !== undefined) sizes.push(size);
     },
-    release: (x, y, motion) => {
+    release: (x, y, motion, size) => {
       releases.push({ x, y, motion });
+      if (size !== undefined) sizes.push(size);
     },
     cancel: () => {
       cancellations++;
@@ -56,6 +63,8 @@ function fixture() {
     releases,
     grab,
     at,
+    sizes,
+    hints,
     cancellations: () => cancellations,
   };
 }
@@ -76,13 +85,75 @@ test("choose the nearest projected ground ball, follow the displayed hand, and d
   assert.equal(g.present(undefined, w, h), undefined);
 });
 
+test("a nearby open hand attracts the sphere and a relaxed pinch picks it up from several radii away", () => {
+  const { g, at, hints, grabbed } = fixture();
+  at(0, 0.5, 0.619, 0.83); // 81 CSS px from the projected ground ball
+  assert.ok(hints.some((s) => s > 0));
+  assert.deepEqual(grabbed, []);
+  assert.equal(at(100, 0.5, 0.62, 0.4), true);
+  assert.equal(g.present(hand(0.5, 0.62, 0.4).image, w, h)?.kind, "advanced");
+});
+
+test("an already-pinched approach works after a brief dropout; an open reach alone never grabs", () => {
+  const { g, at, grabbed } = fixture();
+  at(0, 0.03, 0.14, 0.13);
+  at(70, 0.04, 0.14, 0.13);
+  at(140, 0.5, 0.64, 0.25);
+  assert.deepEqual(grabbed, []);
+  g.miss();
+  assert.equal(at(280, 0.5, 0.65, 0.27), true);
+  g.lose();
+  at(400, 0.5, 0.65, 0.95);
+  at(500, 0.5, 0.68, 0.84);
+  assert.equal(grabbed.length, 1);
+});
+
+test("holding, bringing the palm closer, and releasing all retain the selected ball's apparent radius", () => {
+  const { g, grab, at, sizes } = fixture();
+  grab();
+  const a = g.present(hand(0.5, 0.7, 0.1).image, w, h)!;
+  assert.equal(a.radiusPx, 12);
+  const near = hand(0.54, 0.69, 0.13);
+  near.image[0].y += 0.11;
+  const b = g.present(near.image, w, h)!;
+  assert.equal(b.radiusPx, 12);
+  at(160, 0.54, 0.69, 0.15);
+  at(300, 0.54, 0.69, 0.9);
+  at(400, 0.54, 0.69, 0.9);
+  assert.ok(sizes.length > 1);
+  assert.ok(sizes.every((s) => s === 12 / 400));
+});
+
+test("a short light flick survives one missed frame and one partially open reading without a second open pose", () => {
+  const { g, grab, at, releases } = fixture();
+  grab();
+  at(100, 0.505, 0.717, 0.1);
+  at(150, 0.505, 0.7, 0.1);
+  at(190, 0.505, 0.685, 0.1);
+  g.miss();
+  assert.equal(at(260, 0.505, 0.682, 0.46), true);
+  assert.equal(releases.length, 1);
+  assert.ok(releases[0].motion && releases[0].motion.vy < -0.15);
+  g.lose();
+  assert.equal(releases.length, 1);
+});
+
 test("the first opening captures measured flick velocity and direction even if confirmation arrives later", () => {
   const { g, grab, at, releases } = fixture();
   grab();
   at(120, 0.515, 0.64, 0.15);
   g.present(hand(0.12, 0.91, 0.05).image, w, h); // display-only poses have no vote or velocity.
   at(180, 0.525, 0.52, 0.15);
-  at(240, 0.535, 0.38, 0.8);
+  // Ambiguous depth needs another observation, while velocity still
+  // belongs to the first frame in which the opening was measured.
+  const open = hand(0.535, 0.38, 0.8);
+  const world = open.image.map((p) => ({
+    x: (p.x * w) / 1000,
+    y: (p.y * h) / 1000,
+    z: 0,
+  }));
+  world[8] = { ...world[4] };
+  g.observe({ ...open, world }, w, h, 240);
   assert.equal(releases.length, 0);
   assert.ok(at(500, 0.9, 0.83, 0.8));
   const shot = releases[0];
@@ -166,16 +237,13 @@ test("one ambiguous open pose during a flick followed by loss only parks the bal
   assert.equal(cancellations(), 1);
 });
 
-test("a closed hand entering the pickup radius, a repeated timestamp and a switched hand cannot trigger an unintended grab or throw", () => {
+test("a stray single reading, duplicate timestamp and switched hand cannot trigger an unintended grab or throw", () => {
   const { g, at, grabbed, releases, cancellations } = fixture();
   at(0, 0.05, 0.08, 0.1);
   at(50, 0.05, 0.08, 0.1);
   at(100, 0.5, 0.72, 0.1);
   assert.deepEqual(grabbed, []);
-  at(150, 0.5, 0.72, 0.8);
-  at(200, 0.5, 0.72, 0.8);
-  at(240, 0.5, 0.72, 0.1);
-  assert.equal(at(240, 0.5, 0.72, 0.1), false);
+  assert.equal(at(100, 0.5, 0.72, 0.1), false);
   assert.equal(g.present(undefined, w, h), undefined);
   assert.equal(at(300, 0.5, 0.72, 0.1), true);
   assert.equal(at(350, 0.5, 0.39, 0.8, "Left"), true);

@@ -2,6 +2,84 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { HandOverlay } from "../src/ar/handOverlay.ts";
 
+test("a missed floor-camera sample preserves a grip briefly and prolonged loss sets the ball down", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  for (const [key, value] of Object.entries({
+    document: {
+      createElement: () => ({ clientWidth: 400, clientHeight: 800 }),
+    },
+    window: { setTimeout },
+  })) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() =>
+      old
+        ? Object.defineProperty(globalThis, key, old)
+        : Reflect.deleteProperty(globalThis, key),
+    );
+  }
+  const x = 0.5,
+    y = 0.7;
+  let canceled = 0,
+    thrown = 0,
+    cleared = 0;
+  const world = {
+    targets: () => [{ kind: "standard", x, y, radiusPx: 24 }],
+    grab: () => true,
+    move() {},
+    preview() {},
+    release: () => thrown++,
+    cancel: () => canceled++,
+  };
+  const subject = new HandOverlay(
+    {},
+    undefined,
+    () => true,
+    {
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame() {},
+    },
+    world,
+  );
+  subject.ready = true;
+  subject.renderer = {
+    show: () => true,
+    clear: () => cleared++,
+    showBall() {},
+  };
+  t.mock.method(subject, "armFrameDeadline", () => {});
+  const points = Array.from({ length: 21 }, () => ({ x, y, z: 0 }));
+  points[0].y += 0.1;
+  points[5].x -= 0.08;
+  points[17].x += 0.08;
+  const read = (time, detected) => {
+    const delta = time - clock;
+    clock = time;
+    t.mock.timers.tick(delta);
+    subject.submittedTime = time - 15;
+    subject.inferenceStarted = time - 10;
+    subject.accept({
+      landmarks: detected ? [points] : [],
+      worldLandmarks: [],
+      handedness: [[{ categoryName: "Right" }]],
+    });
+  };
+  read(50, true);
+  read(125, true);
+  assert.equal(subject.ball.holding, true);
+  read(330, false);
+  assert.ok(cleared > 0, "hide the old glove during motion blur");
+  assert.equal(canceled, 0, "a single miss must not lose the picked-up ball");
+  read(435, true);
+  assert.equal(subject.ball.holding, true);
+  clock += 1500;
+  t.mock.timers.tick(1500);
+  assert.equal(canceled, 1);
+  assert.equal(thrown, 0, "expiry is never a release gesture");
+});
+
 test("a visible XR session snapshots and rigs each fresh pose even when its document is hidden", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let clock = 0;

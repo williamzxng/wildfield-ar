@@ -61,52 +61,156 @@ function setup(t: TestContext, random = 0) {
   return { field, cam, aim, update, phases };
 }
 
-test("three distinct selectable floor balls stay registered as the camera moves and cancel back to their slots", (t) => {
+test("one red-and-white floor ball stays registered as the camera moves", (t) => {
   const { field, cam, update, phases } = setup(t);
   const original = field.targets(width, height);
   assert.deepEqual(
-    original.map((t) => t.kind),
-    ["standard", "advanced", "premium"],
+    original.map((target) => target.kind),
+    ["standard"],
   );
-  original.forEach((ball, i) => {
-    assert.ok(Math.abs(ball.x - (0.23 + i * 0.27)) < 1e-5);
-    assert.ok(Math.abs(ball.y - 0.72) < 1e-5);
-    assert.ok(ball.radiusPx > 10);
-  });
+  assert.ok(
+    !field.root.getObjectByName("advanced capsule") &&
+      !field.root.getObjectByName("premium capsule"),
+  );
+  assert.ok(
+    Math.abs(original[0].x - 0.5) < 1e-5 &&
+      Math.abs(original[0].y - 0.72) < 1e-5,
+  );
+  assert.ok(original[0].radiusPx > 10);
   cam.position.x += 0.12;
   cam.updateMatrixWorld(true);
   update();
-  const shifted = field.targets(width, height)[1];
-  assert.ok(Math.abs(shifted.x - original[1].x) > 0.04);
-  assert.equal(field.grab("advanced", shifted.x, shifted.y), true);
+  const [shifted] = field.targets(width, height);
+  assert.ok(Math.abs(shifted.x - original[0].x) > 0.04);
+  assert.equal(field.grab("advanced", shifted.x, shifted.y), false);
+  assert.equal(field.grab("standard", shifted.x, shifted.y), true);
   assert.equal(phases.at(-1), "held");
   assert.deepEqual(field.targets(width, height), []);
   field.release(shifted.x, shifted.y, null);
   assert.equal(phases.at(-1), "ready");
-  field.grab("advanced", shifted.x, shifted.y);
+  field.grab("standard", shifted.x, shifted.y);
   field.pause();
   assert.equal(field.root.visible, false);
   assert.deepEqual(field.targets(width, height), []);
   update(9000);
   assert.equal(phases.at(-1), "ready");
-  assert.deepEqual(field.targets(width, height)[1], shifted);
+  assert.deepEqual(field.targets(width, height)[0], shifted);
 });
 
-test("a directed flick uses the floor anchor for impact, absorption, three shakes, capture and replay", (t) => {
+test("magnet, carry and launch share one mesh and radius, with a grounded shadow", (t) => {
+  const { field, cam, update } = setup(t);
+  const mesh = field.root.getObjectByName("standard capsule")!;
+  const shadow = field.root.getObjectByName(
+    "Capsule floor shadow",
+  ) as THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+  const ring = field.root.getObjectByName("Pickup proximity ring")!;
+  const id = mesh.uuid,
+    scale = mesh.scale.clone(),
+    home = mesh.position.clone();
+  const [target] = field.targets(width, height);
+  const x = target.x + 0.09,
+    y = target.y - 0.11;
+  field.magnet("standard", x, y, 0.85);
+  for (let i = 0; i < 12; i++) update();
+  assert.ok(ring.visible && mesh.position.distanceTo(home) > 0.1);
+  const fingertipFloor = field.root.getObjectByName("Fingertip floor guide")!;
+  const contact = fingertipFloor
+    .getWorldPosition(new THREE.Vector3())
+    .project(cam);
+  assert.ok(fingertipFloor.visible);
+  assert.ok(
+    Math.abs((contact.x + 1) / 2 - x) * width < 3 &&
+      Math.abs((1 - contact.y) / 2 - y) * height < 3,
+  );
+  assert.ok(
+    fingertipFloor.position.distanceTo(shadow.position) > 0.1,
+    "the contact guide and ball shadow have independent positions",
+  );
+  assert.deepEqual(
+    field.targets(width, height)[0],
+    target,
+    "attraction must not make its own target drift",
+  );
+  const attracted = mesh.position.clone();
+  const point = new THREE.Vector3();
+  const projectedRadius = () => {
+    const depth = -point
+      .copy(mesh.position)
+      .applyMatrix4(field.root.matrixWorld)
+      .applyMatrix4(cam.matrixWorldInverse).z;
+    return (
+      (mesh.scale.x *
+        0.3 *
+        field.root.scale.x *
+        Math.abs(cam.projectionMatrix.elements[5]) *
+        height) /
+      (2 * depth)
+    );
+  };
+  const radiusAtPickup = projectedRadius();
+  assert.ok(field.grab("standard", x, y));
+  assert.deepEqual(
+    mesh.position,
+    attracted,
+    "first held frame stays at the actual magnetized location",
+  );
+  assert.ok(!ring.visible && mesh.visible);
+  field.move(0.63, 0.44, 0.15);
+  for (let i = 0; i < 12; i++) update();
+  const grip = field.view(width, height)!;
+  assert.ok(
+    Math.abs(grip.x - 0.63) < 0.0001 &&
+      Math.abs(grip.y - 0.44) * height < grip.radiusPx / 2,
+  );
+  assert.ok(
+    Math.abs(grip.radiusPx - radiusAtPickup) < 0.001,
+    "perspective size carries across pickup",
+  );
+  assert.ok(
+    mesh.position.y > home.y &&
+      shadow.position.y < home.y &&
+      shadow.material.opacity < 0.82,
+  );
+  const release = mesh.position.clone();
+  field.release(0.58, 0.51, flick, 0.03);
+  assert.equal(mesh.uuid, id);
+  assert.deepEqual(
+    mesh.position,
+    release,
+    "flight starts at the visible center and not an inferred replacement",
+  );
+  assert.deepEqual(mesh.scale, scale);
+  assert.ok(Math.abs(projectedRadius() - radiusAtPickup) < 0.001);
+  update();
+  assert.ok(mesh.position.distanceTo(release) > 0.001);
+  assert.deepEqual(mesh.scale, scale);
+});
+
+test("a short directed flick released below Mossprout captures and celebrates once", (t) => {
   const { field, aim, update, phases } = setup(t);
-  const selected = field.targets(width, height)[2];
+  const [selected] = field.targets(width, height);
+  const mesh = field.root.getObjectByName("standard capsule")!;
+  const glints = field.root.getObjectByName("Catch glints")!;
+  let glintFrames = 0,
+    peakY = -Infinity;
   field.grab(selected.kind, selected.x, selected.y);
   const p = aim();
-  field.release(p.x, p.y, flick);
+  const low = p.y + 0.19;
+  field.move(p.x, low);
+  for (let i = 0; i < 8; i++) update();
+  field.release(p.x, low, flick);
   field.pause();
   assert.equal(phases.at(-1), "thrown");
   update(10000);
-  assert.equal(
-    phases.at(-1),
-    "thrown",
-    "time with the tracking paused cannot complete the throw",
-  );
-  for (let i = 0; i < 470; i++) update();
+  assert.equal(phases.at(-1), "thrown", "clock pauses during tracking loss");
+  for (let i = 0; i < 510; i++) {
+    update();
+    if (glints.visible) {
+      glintFrames++;
+      peakY = Math.max(peakY, mesh.position.y);
+      assert.equal(phases.at(-1), "success");
+    }
+  }
   assert.deepEqual(phases, [
     "ready",
     "held",
@@ -119,29 +223,38 @@ test("a directed flick uses the floor anchor for impact, absorption, three shake
     "shaking",
     "success",
   ]);
-  assert.equal(field.root.model.visible, false);
-  assert.ok(field.root.getObjectByName("premium capsule")?.visible);
+  assert.ok(glintFrames > 30 && glintFrames < 65, "single short sparkle burst");
+  assert.ok(peakY > mesh.position.y + 0.1);
+  assert.ok(!glints.visible && !field.root.model.visible && mesh.visible);
+  assert.ok(
+    Math.abs(mesh.position.y - mesh.scale.x * 0.3) < 0.001,
+    "rests on its actual shell radius",
+  );
   field.restart();
-  assert.equal(field.targets(width, height).length, 3);
-  assert.equal(field.root.model.visible, true);
+  assert.equal(field.targets(width, height).length, 1);
+  assert.ok(field.root.model.visible && !glints.visible);
 });
 
-test("a wide flick lands harmlessly and a failed capture brings Mossprout back", (t) => {
+test("a sideways flick misses and a failed capture returns Mossprout without celebratory glints", (t) => {
   const { field, aim, update, phases } = setup(t, 0.99);
+  const glints = field.root.getObjectByName("Catch glints")!;
   const select = () => {
-    const ball = field.targets(width, height)[0];
-    assert.equal(field.grab(ball.kind, ball.x, ball.y), true);
+    const [ball] = field.targets(width, height);
+    assert.ok(field.grab(ball.kind, ball.x, ball.y));
   };
+  const p = aim();
   select();
-  field.release(0.99, 0.15, flick);
+  field.release(p.x + 0.33, p.y + 0.17, { ...flick, vx: 1.1, vy: 0 });
   for (let i = 0; i < 280; i++) update();
   assert.ok(phases.includes("missed"));
   assert.equal(phases.at(-1), "ready");
   select();
-  const p = aim();
-  field.release(p.x, p.y, flick);
-  for (let i = 0; i < 580; i++) update();
+  field.release(p.x, p.y, { ...flick, vx: 0, vy: 0 });
+  for (let i = 0; i < 580; i++) {
+    update();
+    assert.equal(glints.visible, false);
+  }
   assert.ok(phases.includes("escaped"));
   assert.equal(phases.at(-1), "ready");
-  assert.equal(field.root.model.visible, true);
+  assert.ok(field.root.model.visible);
 });

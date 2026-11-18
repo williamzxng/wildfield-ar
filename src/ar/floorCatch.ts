@@ -10,27 +10,67 @@ import type { CatchMotion, CatchTarget, CatchWorld } from "./catchGesture";
 import { createFloorCreature } from "./creature";
 import { createFieldBall } from "./fieldBallModel";
 
-const kinds: BallKind[] = ["standard", "advanced", "premium"];
-const ballRadius = 0.16;
 const torso = new THREE.Vector3(0, 0.83, 0);
+const kind = "standard";
 
-/** Every collider, resting ball and projectile lives in the original game's
- * creature-sized coordinate system, beneath the live floor anchor. */
+/** Six four-point glints in one camera-facing mesh. */
+function catchGlints() {
+  const shapes = Array.from({ length: 6 }, (_, i) => {
+    const angle = 0.12 + (i / 5) * (Math.PI - 0.24);
+    const x = Math.cos(angle) * 1.7;
+    const y = 0.45 + Math.sin(angle) * 1.8;
+    const radius = i % 2 ? 0.23 : 0.16;
+    const star = new THREE.Shape();
+    for (let j = 0; j < 8; j++) {
+      const r = j % 2 ? radius * 0.24 : radius;
+      const px = x + Math.cos((j * Math.PI) / 4) * r;
+      const py = y + Math.sin((j * Math.PI) / 4) * r * 1.4;
+      if (j) star.lineTo(px, py);
+      else star.moveTo(px, py);
+    }
+    star.closePath();
+    return star;
+  });
+  const mesh = new THREE.Mesh(
+    new THREE.ShapeGeometry(shapes),
+    new THREE.MeshBasicMaterial({
+      color: 0xffeb9e,
+      transparent: true,
+      depthWrite: false,
+      toneMapped: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  mesh.name = "Catch glints";
+  mesh.visible = false;
+  return mesh;
+}
+
+/** One floor-anchored mesh represents the ball from placement through capture. */
 export class FloorCatch implements CatchWorld {
   readonly root = createFloorCreature();
   private readonly game: Encounter;
-  private readonly balls = kinds.map((kind) => {
-    const mesh = createFieldBall(kind);
-    const shadow = this.root.shadow.clone();
-    this.root.add(mesh, shadow);
-    return {
-      kind,
-      mesh,
-      shadow,
-      home: new THREE.Vector3(),
-      radius: ballRadius,
-    };
-  });
+  private readonly ball = createFieldBall(kind);
+  private readonly shadow = this.root.shadow.clone();
+  private readonly fingertipSpot = this.root.shadow.clone();
+  private readonly glints = catchGlints();
+  private readonly reach = new THREE.Mesh(
+    new THREE.RingGeometry(0.86, 1, 40).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({
+      color: 0xe1ffbe,
+      transparent: true,
+      depthWrite: false,
+      toneMapped: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  private readonly home = new THREE.Vector3();
+  private readonly aimPoint = new THREE.Vector2();
+  private readonly carryStart = new THREE.Vector3();
+  private readonly carry = new THREE.Vector2();
+  private attraction = 0;
+  private handoff = 1;
+  private heldDepth = 1;
   private camera?: THREE.Camera;
   private width = 1;
   private height = 1;
@@ -39,11 +79,11 @@ export class FloorCatch implements CatchWorld {
   private lastTime?: number;
   private lastPhase?: Phase;
   private lastShake = -1;
-  private heldSize = 0.055;
   private readonly ray = new THREE.Ray();
   private readonly point = new THREE.Vector3();
   private readonly forward = new THREE.Vector3();
   private readonly inverse = new THREE.Matrix4();
+  private readonly cameraRotation = new THREE.Quaternion();
 
   constructor(
     private readonly report?: (
@@ -54,6 +94,20 @@ export class FloorCatch implements CatchWorld {
     random?: () => number,
   ) {
     this.game = new Encounter(random);
+    this.shadow.material = this.shadow.material.clone();
+    this.shadow.name = "Capsule floor shadow";
+    this.fingertipSpot.material = this.fingertipSpot.material.clone();
+    this.fingertipSpot.name = "Fingertip floor guide";
+    this.fingertipSpot.visible = false;
+    this.reach.name = "Pickup proximity ring";
+    this.reach.visible = false;
+    this.root.add(
+      this.ball,
+      this.shadow,
+      this.fingertipSpot,
+      this.reach,
+      this.glints,
+    );
     this.root.visible = false;
   }
 
@@ -76,131 +130,160 @@ export class FloorCatch implements CatchWorld {
     return this.ray;
   }
 
-  private projectedRadius(center: THREE.Vector3, radius: number) {
-    const camera = this.camera!;
-    const depth = -this.point
-      .copy(center)
-      .applyMatrix4(this.root.matrixWorld)
-      .applyMatrix4(camera.matrixWorldInverse).z;
-    return depth > 0.01
-      ? (radius *
-          this.root.scale.x *
-          Math.abs(camera.projectionMatrix.elements[5]) *
+  /** Camera-forward distance in game units. Rotation and translation of the
+   * floor anchor are already in the world matrix. */
+  private depth(center: THREE.Vector3) {
+    return (
+      -this.point
+        .copy(center)
+        .applyMatrix4(this.root.matrixWorld)
+        .applyMatrix4(this.camera!.matrixWorldInverse).z / this.root.scale.x
+    );
+  }
+
+  private radiusPx(depth: number) {
+    return depth > 0.001
+      ? (this.game.ballRadius *
+          Math.abs(this.camera!.projectionMatrix.elements[5]) *
           this.height) /
           (2 * depth)
       : 0;
   }
 
+  private atDepth(x: number, y: number, depth: number) {
+    const ray = this.localRay(x, y);
+    let t = depth / Math.max(0.1, ray.direction.dot(this.forward));
+    // If the hand points through the floor, slide the capsule along the surface.
+    if (ray.direction.y < -0.001 && ray.origin.y > this.game.ballRadius)
+      t = Math.min(t, (this.game.ballRadius - ray.origin.y) / ray.direction.y);
+    return ray.at(t, this.point);
+  }
+
   private arrange() {
-    // Project three foreground positions onto the actual tapped floor once.
-    // The row stays there when the player walks or turns their phone.
-    this.balls.forEach((ball, i) => {
-      const ray = this.localRay(0.23 + i * 0.27, 0.72);
-      const t = -ray.origin.y / ray.direction.y;
-      if (ray.direction.y < -0.025 && t > 0 && t < 40) {
-        ray.at(t, ball.home);
-        const unit = this.projectedRadius(ball.home, 1);
-        ball.radius = clamp(
-          (0.055 * Math.min(this.width, this.height)) / Math.max(1, unit),
-          ballRadius,
-          0.58,
-        );
-        ray.at(
-          Math.max(0, (ball.radius - ray.origin.y) / ray.direction.y),
-          ball.home,
-        );
-      } else {
-        ball.radius = 0.22;
-        ball.home.set((i - 1) * 0.9, ball.radius, 1.45);
-      }
-    });
+    // Register the ball on the actual floor in the foreground once. Walking
+    // with the phone afterwards changes its projection, not its floor position.
+    const ray = this.localRay(0.5, 0.72);
+    const t = -ray.origin.y / ray.direction.y;
+    if (ray.direction.y < -0.025 && t > 0 && t < 40) {
+      ray.at(t, this.home);
+      const focal =
+        (Math.abs(this.camera!.projectionMatrix.elements[5]) * this.height) / 2;
+      this.game.ballRadius = clamp(
+        (0.055 * Math.min(this.width, this.height) * this.depth(this.home)) /
+          focal,
+        0.16,
+        0.58,
+      );
+      ray.at(
+        Math.max(0, (this.game.ballRadius - ray.origin.y) / ray.direction.y),
+        this.home,
+      );
+    } else {
+      this.game.ballRadius = 0.22;
+      this.home.set(0, this.game.ballRadius, 1.45);
+    }
+    this.ball.scale.setScalar(this.game.ballRadius / 0.3);
+    this.ball.position.copy(this.home);
     this.arranged = true;
   }
 
-  targets(width: number, height: number): CatchTarget[] {
-    if (!this.active || !this.camera || this.game.phase !== "ready") return [];
-    const targets: CatchTarget[] = [];
-    for (const ball of this.balls) {
-      const radiusPx =
-        (this.projectedRadius(ball.home, ball.radius) * height) / this.height;
-      const p = this.point
-        .copy(ball.home)
-        .applyMatrix4(this.root.matrixWorld)
-        .project(this.camera);
-      if (
-        radiusPx <= 0 ||
-        p.z < -1 ||
-        p.z > 1 ||
-        Math.abs(p.x) > 1 ||
-        Math.abs(p.y) > 1
-      )
-        continue;
-      targets.push({
-        kind: ball.kind,
-        x: (1 + p.x) / 2,
-        y: (1 - p.y) / 2,
-        radiusPx,
-      });
-    }
-    return targets;
+  private project(
+    center: THREE.Vector3,
+    width: number,
+    height: number,
+  ): CatchTarget | null {
+    if (!this.camera || width <= 0 || height <= 0) return null;
+    const radiusPx = (this.radiusPx(this.depth(center)) * height) / this.height;
+    const p = this.point
+      .copy(center)
+      .applyMatrix4(this.root.matrixWorld)
+      .project(this.camera);
+    if (
+      radiusPx <= 0 ||
+      p.z < -1 ||
+      p.z > 1 ||
+      Math.abs(p.x) > 1 ||
+      Math.abs(p.y) > 1
+    )
+      return null;
+    return { kind, x: (1 + p.x) / 2, y: (1 - p.y) / 2, radiusPx };
   }
 
-  grab(kind: BallKind, x: number, y: number) {
-    if (!this.active || this.game.phase !== "ready") return false;
-    const target = this.targets(this.width, this.height).find(
-      (item) => item.kind === kind,
-    );
-    if (!target) return false;
-    this.heldSize = target.radiusPx / Math.min(this.width, this.height);
-    this.game.kind = kind;
-    this.game.hold(this.gripPoint(x, y));
+  targets(width: number, height: number): CatchTarget[] {
+    if (!this.active || this.game.phase !== "ready") return [];
+    // Retain the initial anchor as the reach-test center throughout attraction.
+    const target = this.project(this.home, width, height);
+    return target ? [target] : [];
+  }
+
+  /** Actual rendered projection for the glove's depth-only occluder. */
+  view(width: number, height: number) {
+    return this.active && this.game.phase === "held"
+      ? this.project(this.ball.position, width, height)
+      : null;
+  }
+
+  magnet(target: BallKind | null, x: number, y: number, strength: number) {
+    if (!this.active || this.game.phase !== "ready") return;
+    this.attraction = target === kind ? clamp(strength, 0, 1) : 0;
+    if (this.attraction > 0) this.aimPoint.set(x, y);
+  }
+
+  grab(selected: BallKind, x: number, y: number, _radiusFraction?: number) {
+    if (
+      selected !== kind ||
+      !this.active ||
+      this.game.phase !== "ready" ||
+      !this.targets(this.width, this.height).length
+    )
+      return false;
+    // Take ownership of the current displayed mesh, including its partially
+    // completed magnetic approach. The first held frame is exactly the last floor frame.
+    this.heldDepth = this.depth(this.ball.position);
+    this.carry.set(x, y);
+    this.carryStart.copy(this.ball.position);
+    this.handoff = 0;
+    this.attraction = 0;
+    this.game.hold(this.ball.position);
     this.render(0);
     this.publish();
     return true;
   }
 
-  private gripPoint(x: number, y: number) {
-    const ray = this.localRay(x, y);
-    const radiusPx = Math.min(this.width, this.height) * this.heldSize;
-    const depth =
-      (ballRadius *
-        Math.abs(this.camera!.projectionMatrix.elements[5]) *
-        this.height) /
-      (2 * Math.max(1, radiusPx));
-    let t = Math.min(
-      depth / Math.max(0.15, ray.direction.dot(this.forward)),
-      ray.origin.distanceTo(torso) * 0.65,
+  private carryBall() {
+    const y =
+      this.carry.y + (0.27 * this.radiusPx(this.heldDepth)) / this.height;
+    const goal = this.atDepth(this.carry.x, y, this.heldDepth);
+    this.ball.position.lerpVectors(
+      this.carryStart,
+      goal,
+      1 - (1 - this.handoff) ** 3,
     );
-    if (ray.direction.y < 0 && ray.origin.y > ballRadius)
-      t = Math.min(t, (ballRadius - ray.origin.y) / ray.direction.y);
-    return ray.at(t, this.point);
+    this.game.hold(this.ball.position);
   }
 
-  move(x: number, y: number, radiusFraction?: number) {
+  move(x: number, y: number, _radiusFraction?: number) {
     if (!this.active || this.game.phase !== "held") return;
-    if (radiusFraction && Number.isFinite(radiusFraction))
-      this.heldSize = clamp(radiusFraction, 0.015, 0.18);
-    this.game.hold(this.gripPoint(x, y));
+    this.carry.set(x, y);
+    this.carryBall();
   }
 
   release(
     x: number,
     y: number,
     motion: CatchMotion | null,
-    radiusFraction?: number,
+    _radiusFraction?: number,
   ) {
     if (!this.active || this.game.phase !== "held") return;
     if (!motion) {
       this.cancel();
       return;
     }
-    this.move(x, y, radiusFraction);
-    // Intersect the flick's screen ray with a plane through the torso facing
-    // the current camera. This also works from the side or looking down.
-    const ray = this.localRay(
-      x + clamp(motion.vx * 0.018, -0.035, 0.035),
-      y + clamp(motion.vy * 0.018, -0.035, 0.035),
-    );
+    // Use the most recently *shown* center as the physical launch origin. The
+    // observed release point and velocity supply the direction separately.
+    this.game.hold(this.ball.position);
+    const aim = this.flickAim(x, y, motion);
+    const ray = this.localRay(aim.x, aim.y);
     const depth = this.point.copy(torso).sub(ray.origin).dot(this.forward);
     const target = ray
       .at(
@@ -221,19 +304,72 @@ export class FloorCatch implements CatchWorld {
     this.publish();
   }
 
+  private flickAim(x: number, y: number, motion: CatchMotion) {
+    const aim = this.aimPoint.set(
+      x + clamp(motion.vx * 0.022, -0.04, 0.04),
+      y + clamp(motion.vy * 0.022, -0.04, 0.04),
+    );
+    const target = this.point
+      .copy(torso)
+      .applyMatrix4(this.root.matrixWorld)
+      .project(this.camera!);
+    if (
+      target.z < -1 ||
+      target.z > 1 ||
+      Math.abs(target.x) > 1 ||
+      Math.abs(target.y) > 1
+    )
+      return aim;
+    const targetX = (1 + target.x) / 2,
+      targetY = (1 - target.y) / 2;
+    const dx = (targetX - x) * this.width,
+      dy = (targetY - y) * this.height;
+    const distance = Math.hypot(dx, dy),
+      short = Math.min(this.width, this.height);
+    const vx = motion.vx * this.width,
+      vy = motion.vy * this.height;
+    const speed = Math.hypot(vx, vy);
+    if (distance < 1 || distance > short * 0.78) return aim;
+    // A short flick can end below the target while its direction still passes
+    // through the torso. The cone is measured in pixels so portrait and
+    // landscape admit the same physical angle. Sideways throws can still miss.
+    let assist = 0;
+    if (speed >= short * 0.15) {
+      const alignment = (dx * vx + dy * vy) / (distance * speed);
+      const miss = Math.abs(dx * vy - dy * vx) / speed;
+      const corridor = Math.min(
+        short * 0.22,
+        short * 0.065 +
+          this.radiusPx(this.depth(torso)) * (0.55 / this.game.ballRadius),
+      );
+      if (alignment > 0.84 && miss < corridor)
+        assist =
+          0.94 *
+          clamp((alignment - 0.84) / 0.12, 0, 1) *
+          (1 - (0.4 * miss) / corridor);
+    } else {
+      // A forward flick with little sideways travel follows the player's aim.
+      assist = 0.72 * clamp(1 - distance / (short * 0.18), 0, 1);
+    }
+    aim.x += (targetX - aim.x) * assist;
+    aim.y += (targetY - aim.y) * assist;
+    return aim;
+  }
+
   cancel() {
     if (this.game.phase !== "held") return;
     this.game.reset();
+    this.attraction = 0;
     this.render(0);
     this.publish();
   }
 
-  /** Suspend physics on pose loss; a held ball returns to its rack slot. */
   pause() {
     if (!this.active) return;
     this.active = false;
     this.root.visible = false;
     this.lastTime = undefined;
+    this.attraction = 0;
     this.cancel();
   }
 
@@ -247,6 +383,7 @@ export class FloorCatch implements CatchWorld {
   restart() {
     if (!this.active || this.game.phase !== "success") return;
     this.game.reset();
+    this.ball.position.copy(this.home);
     this.render(0);
     this.publish();
   }
@@ -263,7 +400,6 @@ export class FloorCatch implements CatchWorld {
         ? 0
         : clamp((now - this.lastTime) / 1000, 0, 0.2);
     this.lastTime = now;
-    // Swept hits and small landing steps stay consistent on slower phones.
     const steps = Math.ceil(dt * 60);
     for (let i = 0; i < steps; i++) this.game.step(dt / steps);
     this.root.userData.pose(now / 1000);
@@ -300,44 +436,98 @@ export class FloorCatch implements CatchWorld {
     monster.scale.setScalar(Math.max(0.001, size));
     this.root.shadow.visible = monster.visible = size > 0.003;
 
-    for (const ball of this.balls) {
-      const { mesh, shadow, radius } = ball;
-      const flying =
-        ball.kind === g.kind && phase !== "ready" && phase !== "held";
-      mesh.visible = shadow.visible = phase === "ready" || flying;
-      if (!mesh.visible) continue;
-      mesh.position.copy(flying ? g.position : ball.home);
-      mesh.scale.setScalar((flying ? ballRadius : radius) / 0.3);
-      mesh.rotation.z = 0;
-      if (flying && (phase === "thrown" || phase === "missed"))
-        mesh.rotation.x += dt * (3 + g.speed * 0.15);
-      else mesh.rotation.x = 0;
-      if (flying && phase === "shaking") {
-        const f = clamp((t - 0.12) / 0.56, 0, 1);
-        mesh.rotation.z =
-          Math.sin(f * Math.PI * 2) * Math.sin(f * Math.PI) * 0.54;
-        mesh.position.x -= Math.sin(mesh.rotation.z) * ballRadius;
+    const { ball, reach, shadow, glints } = this;
+    const radius = g.ballRadius;
+    const near = phase === "ready" ? this.attraction : 0;
+    reach.visible = this.fingertipSpot.visible = false;
+    glints.visible = false;
+    if (phase === "ready") {
+      const goal =
+        near > 0
+          ? this.atDepth(
+              this.aimPoint.x,
+              this.aimPoint.y,
+              this.depth(this.home),
+            )
+          : this.point.copy(this.home);
+      if (near > 0) {
+        goal.lerp(this.home, 1 - near * 0.78);
+        goal.y += near * radius * 0.32;
       }
-      let open = 0;
-      if (flying && phase === "impact") open = clamp(t / 0.2, 0, 1);
-      else if (flying && phase === "absorbing")
-        open = clamp((0.92 - t) / 0.19, 0, 1);
-      else if (flying && phase === "escaped") open = clamp(t / 0.095, 0, 1);
-      mesh.userData.setOpen(open);
-      mesh.userData.setGlow(
-        flying && phase === "success"
-          ? 1
-          : flying && phase === "shaking"
-            ? Math.max(0, Math.sin(t * 8))
-            : open,
-      );
-      shadow.position.set(mesh.position.x, 0.005, mesh.position.z);
-      shadow.scale.setScalar((flying ? ballRadius : radius) * 2.5);
+      ball.position.lerp(goal, 1 - Math.exp(-dt / 0.065));
+      if (ball.position.distanceToSquared(goal) < 1e-7)
+        ball.position.copy(goal);
+      if (near > 0) {
+        // The fingertip midpoint defines a pick ray. Its intersection with the
+        // registered floor gives the player a contact cue in the real camera view.
+        const ray = this.localRay(this.aimPoint.x, this.aimPoint.y);
+        const distance = -ray.origin.y / ray.direction.y;
+        if (ray.direction.y < -0.025 && distance > 0 && distance < 45) {
+          reach.visible = this.fingertipSpot.visible = true;
+          ray.at(distance, reach.position);
+          reach.position.y = 0.009;
+          reach.scale.setScalar(radius * (0.55 + near * 0.22));
+          reach.material.opacity = 0.18 + near * 0.46;
+          this.fingertipSpot.position.copy(reach.position).y = 0.007;
+          this.fingertipSpot.material.opacity = 0.35 + 0.3 * near;
+          this.fingertipSpot.scale.setScalar(radius * 1.8);
+        }
+      }
+    } else if (phase === "held") {
+      this.handoff = Math.min(1, this.handoff + dt / 0.095);
+      this.carryBall();
+    } else {
+      ball.position.copy(g.position);
     }
+    if (phase === "thrown" || phase === "missed")
+      ball.rotation.x += dt * (3 + g.speed * 0.15);
+    else ball.rotation.x = 0;
+    ball.rotation.y = ball.rotation.z = 0;
+    if (phase === "shaking") {
+      const f = clamp((t - 0.12) / 0.56, 0, 1);
+      ball.rotation.z =
+        Math.sin(f * Math.PI * 2) * Math.sin(f * Math.PI) * 0.54;
+      ball.position.x -= Math.sin(ball.rotation.z) * radius;
+    }
+
+    if (phase === "success" && t < 1.05) {
+      const hop = Math.min(t / 0.79, 1);
+      ball.position.y += 0.93 * radius * Math.sin(hop * Math.PI);
+      ball.rotation.y = 2 * Math.PI * hop * hop * (3 - 2 * hop);
+      const burst = clamp((t - 0.09) / 0.94, 0, 1);
+      glints.visible = burst > 0 && burst < 1;
+      if (glints.visible) {
+        glints.position.copy(ball.position);
+        glints.scale.setScalar(radius * (0.65 + 1.28 * burst));
+        glints.material.opacity = Math.sin(burst * Math.PI) ** 0.7;
+        glints.quaternion
+          .copy(this.root.getWorldQuaternion(this.cameraRotation))
+          .invert();
+        glints.quaternion.multiply(
+          this.camera!.getWorldQuaternion(this.cameraRotation),
+        );
+      }
+    }
+    let open = 0;
+    if (phase === "impact") open = clamp(t / 0.2, 0, 1);
+    else if (phase === "absorbing") open = clamp((0.92 - t) / 0.19, 0, 1);
+    else if (phase === "escaped") open = clamp(t / 0.095, 0, 1);
+    ball.userData.setOpen(open);
+    ball.userData.setGlow(
+      phase === "success"
+        ? 0.72
+        : phase === "shaking"
+          ? Math.max(0, Math.sin(t * 8))
+          : Math.max(open, near * 0.2),
+    );
+    const lift = Math.max(0, (ball.position.y - radius) / radius);
+    shadow.position.set(ball.position.x, 0.005, ball.position.z);
+    shadow.scale.setScalar(radius * (2.2 + Math.min(1.6, lift * 0.25)));
+    shadow.material.opacity = 0.82 / (1 + lift * 0.42);
   }
 
   private publish() {
-    const { phase, kind, shake } = this.game;
+    const { phase, shake } = this.game;
     if (phase === this.lastPhase && shake === this.lastShake) return;
     this.lastPhase = phase;
     this.lastShake = shake;

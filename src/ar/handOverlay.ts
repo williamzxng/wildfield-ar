@@ -5,7 +5,7 @@ import type {
 } from "@mediapipe/tasks-vision";
 import { RiggedHandRenderer, type HandPoint } from "./riggedHand";
 import { HandMotion, maxHandGapMs, type HandPose } from "./handMotion";
-import { HandBall } from "./handBall";
+import { HandBall, type HandBallView } from "./handBall";
 import { CatchGesture, type CatchWorld } from "./catchGesture";
 
 export type HandTrackingStatus =
@@ -65,6 +65,8 @@ export class HandOverlay {
   private readonly ball: HandBall | CatchGesture;
   private readonly sharedARScene: boolean;
   private displayFrame?: number;
+  private displayedPose?: HandPose;
+  private displayedBall?: HandBallView;
   private worker?: Worker;
   private cpu?: HandLandmarker;
   private usingMain = false;
@@ -638,7 +640,13 @@ export class HandOverlay {
         this.focus = undefined;
         this.misses = 0;
       }
-      if (this.status === "tracked" && now - this.lastSeen > 160) this.hide();
+      if (this.status === "tracked" && now - this.lastSeen > 160) {
+        // A fast flick can blur a frame just before the fingers open. Clear
+        // the glove, but let the existing grip deadline cover that gap.
+        if (this.ball instanceof CatchGesture && this.ball.holding)
+          this.renderer?.clear();
+        else this.hide();
+      }
       if (
         this.status === "searching" &&
         this.diagnostics.detections === 0 &&
@@ -705,22 +713,36 @@ export class HandOverlay {
     this.blackSince = -Infinity;
     this.setStatus("tracked");
     clearTimeout(this.expire);
+    const holding = this.ball instanceof CatchGesture && this.ball.holding;
+    const grace = holding
+      ? Math.max(520, 2.6 * resultGap)
+      : Math.max(350, 2 * resultGap);
     this.expire = window.setTimeout(
       () => this.hide(),
-      Math.min(maxHandGapMs, Math.max(350, 3 * elapsed, 2 * resultGap)),
+      Math.min(maxHandGapMs, Math.max(grace, 3 * elapsed)),
     );
   }
 
-  private draw(pose: HandPose) {
+  private draw(pose: HandPose, checkProjectionOnly = false) {
     try {
       this.renderer ??= new RiggedHandRenderer(this.canvas, this.sharedARScene);
-      const view = this.ball.present(
-        pose.image,
-        this.canvas.clientWidth,
-        this.canvas.clientHeight,
-      );
+      const width = this.canvas.clientWidth,
+        height = this.canvas.clientHeight;
+      const view = this.ball.present(pose.image, width, height);
+      const last = this.displayedBall;
+      if (
+        checkProjectionOnly &&
+        view &&
+        last &&
+        Math.abs(view.x - last.x) * width < 0.5 &&
+        Math.abs(view.y - last.y) * height < 0.5 &&
+        Math.abs(view.radiusPx - last.radiusPx) < 0.5
+      )
+        return true;
       if (this.renderer.show(pose.image, pose.world, pose.handedness, view))
         this.diagnostics.draws++;
+      this.displayedPose = pose;
+      this.displayedBall = view ? { ...view } : undefined;
       const held = view?.held ?? false;
       if (held !== this.diagnostics.ballHeld) {
         this.diagnostics.ballHeld = held;
@@ -754,7 +776,11 @@ export class HandOverlay {
   }
 
   private scheduleDisplay() {
-    if (this.motion.moving && this.displayFrame === undefined) {
+    const holding = this.ball instanceof CatchGesture && this.ball.holding;
+    if (
+      (this.motion.moving || (holding && this.displayedPose)) &&
+      this.displayFrame === undefined
+    ) {
       this.displayFrame = this.displayClock.requestAnimationFrame(this.display);
     }
   }
@@ -763,7 +789,10 @@ export class HandOverlay {
     this.displayFrame = undefined;
     if (this.disposed || !this.isVisible()) return;
     const pose = this.motion.sample(now);
-    if (pose && this.draw(pose)) this.scheduleDisplay();
+    // A stationary hand can still be picking up a moving, world-rendered
+    // ball. Refresh its depth mask only when the projected silhouette moves.
+    const display = pose ?? this.displayedPose;
+    if (display && this.draw(display, !pose)) this.scheduleDisplay();
   };
 
   private stopMotion() {
@@ -772,6 +801,7 @@ export class HandOverlay {
       this.displayFrame = undefined;
     }
     this.motion.reset();
+    this.displayedPose = this.displayedBall = undefined;
   }
 
   clear(): void {

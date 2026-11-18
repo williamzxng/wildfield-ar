@@ -35,22 +35,14 @@ const handLabels: Record<HandStatus, string> = {
   unavailable: "Hand tracker unavailable",
 };
 
-const ballNames: Record<BallKind, string> = {
-  standard: "Standard",
-  advanced: "Advanced",
-  premium: "Premium",
-};
-
-function catchMessage(phase: Phase, kind: BallKind, shake: number) {
+function catchMessage(phase: Phase, shake: number) {
   switch (phase) {
     case "held":
-      return (
-        ballNames[kind] + " ball. Flick toward Mossprout and open your fingers."
-      );
+      return "Flick toward Mossprout and open your fingers.";
     case "thrown":
       return "Ball in flight";
     case "missed":
-      return "Missed! Pick up another ball.";
+      return "Missed! Try again.";
     case "impact":
       return "A hit!";
     case "absorbing":
@@ -64,7 +56,7 @@ function catchMessage(phase: Phase, kind: BallKind, shake: number) {
     case "escaped":
       return "Mossprout broke free!";
     default:
-      return "Pinch one of the three balls on the ground.";
+      return "Bring your fingers near the ball and pinch.";
   }
 }
 
@@ -380,11 +372,7 @@ export default function App() {
                           ? "Tracking paused. Point back at the same patch of floor."
                           : view === "ready"
                             ? "Floor found"
-                            : catchMessage(
-                                encounter.phase,
-                                encounter.kind,
-                                encounter.shake,
-                              )}
+                            : catchMessage(encounter.phase, encounter.shake)}
                 </div>
               )}
               {view === "hands" && hand === "searching" && (

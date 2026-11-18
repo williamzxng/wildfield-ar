@@ -26,7 +26,6 @@ export const clamp = (v: number, min: number, max: number) =>
   Math.min(max, Math.max(min, v));
 const zero = (): Vec3 => ({ x: 0, y: 0, z: 0 });
 const gravity = 7.8;
-const ballRadius = 0.16;
 const shakeTime = 0.98;
 
 // Speeds are fractions of the viewport per second; travel is normalized screen distance.
@@ -160,7 +159,7 @@ export function trajectory(from: Vec3, launch: Launch, t: number): Vec3 {
 }
 
 // First intersection along the swept segment, including ball radius in the ellipsoid.
-function creatureContact(from: Vec3, to: Vec3) {
+function creatureContact(from: Vec3, to: Vec3, ballRadius: number) {
   const rx = 0.52 + ballRadius,
     ry = 0.69 + ballRadius,
     rz = 0.42 + ballRadius;
@@ -181,6 +180,7 @@ function creatureContact(from: Vec3, to: Vec3) {
 }
 
 export class Encounter {
+  ballRadius = 0.16;
   phase: Phase = "ready";
   kind: BallKind = "standard";
   style: ThrowStyle | null = null;
@@ -251,6 +251,7 @@ export class Encounter {
     this.enter("impact");
   }
   step(dt: number) {
+    const ballRadius = this.ballRadius;
     this.time += dt;
     const p = this.position,
       v = this.velocity;
@@ -261,7 +262,7 @@ export class Encounter {
           y: p.y + v.y * dt - 0.5 * gravity * dt * dt,
           z: p.z + v.z * dt,
         };
-        const u = creatureContact(p, next);
+        const u = creatureContact(p, next, ballRadius);
         if (u !== null) {
           p.x += (next.x - p.x) * u;
           p.y += (next.y - p.y) * u;

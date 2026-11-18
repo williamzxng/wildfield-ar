@@ -600,6 +600,7 @@ export class RiggedHandRenderer {
   private readonly model = new RiggedHandModel();
   private readonly balls = new Map<BallKind, THREE.Group>();
   private ball?: THREE.Group;
+  private gripMask?: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.OrthographicCamera(
     -1,
@@ -615,7 +616,7 @@ export class RiggedHandRenderer {
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
-    sharedARScene = false,
+    private readonly sharedARScene = false,
   ) {
     this.renderer = new THREE.WebGLRenderer({
       canvas,
@@ -678,7 +679,31 @@ export class RiggedHandRenderer {
       this.camera.bottom = -h / 2;
       this.camera.updateProjectionMatrix();
     }
-    if (view) {
+    if (this.sharedARScene) {
+      // The floor scene owns the actual capsule. Its projected silhouette
+      // writes depth only, revealing that capsule through glove surfaces
+      // behind it while the finger pads nearest the camera remain visible.
+      if (view?.held && this.model.mesh.visible) {
+        if (!this.gripMask) {
+          this.gripMask = new THREE.Mesh(
+            new THREE.SphereGeometry(1, 24, 16),
+            new THREE.MeshBasicMaterial({
+              colorWrite: false,
+              depthWrite: true,
+            }),
+          );
+          this.gripMask.renderOrder = -1;
+          this.scene.add(this.gripMask);
+        }
+        this.gripMask.visible = true;
+        this.gripMask.scale.setScalar(Math.max(0.1, view.radiusPx - 0.5));
+        this.gripMask.position.set(
+          (view.x - 0.5) * w,
+          (0.5 - view.y) * h,
+          this.model.pinchDepth - view.radiusPx,
+        );
+      } else if (this.gripMask) this.gripMask.visible = false;
+    } else if (view) {
       const kind = view.kind ?? "standard";
       let ball = this.balls.get(kind);
       if (!ball) {
@@ -708,6 +733,8 @@ export class RiggedHandRenderer {
     this.renderer.clear();
   }
   dispose() {
+    this.gripMask?.geometry.dispose();
+    this.gripMask?.material.dispose();
     for (const ball of this.balls.values()) disposeScene(ball);
     this.balls.clear();
     this.model.dispose();
