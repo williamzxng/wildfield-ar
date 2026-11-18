@@ -38,9 +38,9 @@ const handLabels: Record<HandStatus, string> = {
 function catchMessage(phase: Phase, shake: number) {
   switch (phase) {
     case "held":
-      return "Flick toward Mossprout and open your fingers.";
+      return "Flick forward and open your fingers.";
     case "thrown":
-      return "Ball in flight";
+      return "Pod in flight";
     case "missed":
       return "Missed! Try again.";
     case "impact":
@@ -48,7 +48,7 @@ function catchMessage(phase: Phase, shake: number) {
     case "absorbing":
       return "Mossprout is inside!";
     case "landing":
-      return "Watch the ball…";
+      return "Watch the pod…";
     case "shaking":
       return "Shake " + shake + " of 3…";
     case "success":
@@ -56,7 +56,7 @@ function catchMessage(phase: Phase, shake: number) {
     case "escaped":
       return "Mossprout broke free!";
     default:
-      return "Bring your fingers near the ball and pinch.";
+      return "Pinch near the seed pod to pick it up.";
   }
 }
 
@@ -285,8 +285,8 @@ export default function App() {
             <div className="launch-copy">
               <h1>Wildfield AR</h1>
               <p>
-                Place Mossprout on your floor. Pick up a ball, then flick and
-                release to catch it.
+                Place Mossprout on your floor. Pick up the seed pod and flick it
+                forward to catch Mossprout.
               </p>
               {message && (
                 <p className="floor-error" role="alert">

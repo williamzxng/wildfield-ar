@@ -61,7 +61,7 @@ function setup(t: TestContext, random = 0) {
   return { field, cam, aim, update, phases };
 }
 
-test("one red-and-white floor ball stays registered as the camera moves", (t) => {
+test("one capture pod stays registered as the camera moves", (t) => {
   const { field, cam, update, phases } = setup(t);
   const original = field.targets(width, height);
   assert.deepEqual(
@@ -233,6 +233,28 @@ test("a short directed flick released below Mossprout captures and celebrates on
   field.restart();
   assert.equal(field.targets(width, height).length, 1);
   assert.ok(field.root.model.visible && !glints.visible);
+});
+
+test("a straight-out flick from a low, off-center palm carries forward to Mossprout", (t) => {
+  const { field, aim, update, phases } = setup(t);
+  const [pod] = field.targets(width, height);
+  const target = aim();
+  const x = target.x + 0.17,
+    y = target.y + 0.32;
+  field.grab(pod.kind, pod.x, pod.y);
+  field.move(x, y);
+  for (let i = 0; i < 10; i++) update();
+  const mesh = field.root.getObjectByName("standard capsule")!;
+  const start = mesh.position.clone();
+  const push = { ...flick, vx: 0, vy: 0, speed: 0.68, forward: true };
+  field.release(x, y, push);
+  assert.deepEqual(mesh.position, start);
+  for (let i = 0; i < 140 && !phases.includes("impact"); i++) update();
+  assert.ok(
+    phases.includes("impact"),
+    "a push from down by the waist should reach the torso",
+  );
+  assert.ok(!phases.includes("missed"));
 });
 
 test("a sideways flick misses and a failed capture returns Mossprout without celebratory glints", (t) => {

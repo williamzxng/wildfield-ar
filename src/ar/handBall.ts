@@ -2,6 +2,7 @@ import { clamp, type BallKind } from "../game/encounter";
 import { pinchSettings } from "../input/hand";
 import type { HandPose } from "./handMotion";
 import type { HandPoint } from "./riggedHand";
+import { palmHold } from "./palmHold";
 
 export interface HandBallView {
   x: number;
@@ -9,6 +10,8 @@ export interface HandBallView {
   radiusPx: number;
   held: boolean;
   kind?: BallKind;
+  /** Glove-space depth in CSS pixels, positive toward the camera. */
+  depth?: number;
 }
 
 export function grip(
@@ -113,14 +116,14 @@ export class HandBall {
     image: readonly HandPoint[] | undefined,
     width: number,
     height: number,
+    world?: readonly HandPoint[],
+    handedness = this.hand,
   ): HandBallView {
     const shortSide = Math.min(width, height);
     if (!(shortSide > 0))
       return { x: this.x, y: this.y, radiusPx: 0, held: this.held };
     const anchor = this.held && image ? grip(image, width, height) : undefined;
     if (anchor) {
-      this.x = anchor.x;
-      this.y = anchor.y;
       this.radiusFraction = clamp(
         (anchor.palm * this.radiusPerPalm) / shortSide,
         0.048,
@@ -131,12 +134,19 @@ export class HandBall {
       shortSide / 4,
       clamp(shortSide * this.radiusFraction, 18, 54),
     );
+    let depth: number | undefined;
+    if (anchor && image) {
+      const seat = palmHold(image, width, height, radiusPx, handedness, world);
+      this.x = seat.x;
+      this.y = seat.y;
+      depth = seat.depth;
+    }
     if (!this.held) {
       const margin = radiusPx * 1.18;
       this.x = clamp(this.x, margin / width, 1 - margin / width);
       this.y = clamp(this.y, margin / height, 1 - margin / height);
     }
-    return { x: this.x, y: this.y, radiusPx, held: this.held };
+    return { x: this.x, y: this.y, radiusPx, held: this.held, depth };
   }
 
   lose(): void {

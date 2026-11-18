@@ -76,7 +76,7 @@ test("choose the nearest projected ground ball, follow the displayed hand, and d
   const displayed = g.present(hand(0.75, 0.45, 0.09).image, w, h)!;
   assert.ok(displayed.held && displayed.kind === "advanced");
   assert.equal(displayed.x, 0.75);
-  assert.equal(displayed.y, 0.45);
+  assert.ok(Math.abs(displayed.y - (0.45 + (90 * 0.42) / h)) < 1e-7);
   at(180, 0.51, 0.713, 0.12);
   at(280, 0.52, 0.706, 0.8);
   at(400, 0.52, 0.706, 0.8);
@@ -158,7 +158,10 @@ test("the first opening captures measured flick velocity and direction even if c
   assert.ok(at(500, 0.9, 0.83, 0.8));
   const shot = releases[0];
   assert.ok(shot.motion && shot.motion.vy < -1.5 && shot.motion.vx > 0);
-  assert.ok(Math.abs(shot.x - 0.535) < 1e-7 && Math.abs(shot.y - 0.38) < 1e-7);
+  assert.ok(
+    Math.abs(shot.x - 0.535) < 1e-7 &&
+      Math.abs(shot.y - (0.38 + (90 * 0.42) / h)) < 1e-7,
+  );
 });
 
 test("sparse samples still select and throw while a stale or missing track cannot launch", () => {
@@ -198,7 +201,82 @@ test("opening index and thumb asymmetrically over a stationary palm does not thr
   }
   assert.equal(releases.length, 1);
   assert.equal(releases[0].motion, null);
-  assert.equal(releases[0].y, 0.72);
+  assert.ok(Math.abs(releases[0].y - (0.72 + (90 * 0.42) / h)) < 1e-7);
+});
+
+// Scale the stable palm points around their center, leaving its screen aim
+// fixed. Finger separation is independent of this depth-only movement.
+function pushingHand(scale: number, gap: number, driftX = 0) {
+  const pose = hand(0.505 + driftX, 0.72, gap);
+  const cy = 0.72 + 90 / (h * 5);
+  for (const p of pose.image) {
+    p.x = 0.505 + driftX + (p.x - 0.505 - driftX) * scale;
+    p.y = cy + (p.y - cy) * scale;
+  }
+  return pose;
+}
+
+test("a forward push and partial opening throw with the palm fixed on screen", () => {
+  const { g, grab, releases } = fixture();
+  grab();
+  g.observe(pushingHand(0.98, 0.11), w, h, 120);
+  g.observe(pushingHand(0.93, 0.14), w, h, 200);
+  assert.equal(g.observe(pushingHand(0.93, 0.46), w, h, 340), true);
+  assert.equal(releases.length, 1);
+  assert.equal(releases[0].motion?.forward, true);
+});
+
+test("a forward push can follow the open reading by a single camera frame", () => {
+  const { g, grab, releases } = fixture();
+  grab();
+  g.observe(pushingHand(1, 0.82), w, h, 125);
+  assert.equal(releases.length, 0);
+  g.observe(pushingHand(0.92, 0.82), w, h, 220);
+  assert.equal(releases[0]?.motion?.forward, true);
+});
+
+test("depth wins over a small sideways wobble while a broad sweep keeps its direction", () => {
+  for (const sweep of [0.047, 0.23]) {
+    const { g, grab, releases } = fixture();
+    grab();
+    g.observe(pushingHand(0.97, 0.13, sweep * 0.5), w, h, 115);
+    g.observe(pushingHand(0.92, 0.58, sweep), w, h, 180);
+    assert.ok(releases[0]?.motion);
+    if (sweep < 0.1) assert.equal(releases[0].motion.forward, true);
+    else assert.ok(releases[0].motion.vx > 1);
+  }
+});
+
+test("a brisk release can reinforce a small push; a still snap simply sets down", () => {
+  for (const scale of [0.96, 1]) {
+    const { g, grab, releases } = fixture();
+    grab();
+    g.observe(pushingHand(1, 0.12), w, h, 150);
+    g.observe(pushingHand(scale, 0.79), w, h, 235);
+    g.observe(pushingHand(scale, 0.83), w, h, 300);
+    assert.equal(releases.length, 1);
+    assert.equal(!!releases[0].motion?.forward, scale < 1);
+  }
+});
+
+test("metric fingertip separation can release a measured push when opening is foreshortened", () => {
+  const { g, releases } = fixture();
+  const observe = (t: number, scale: number, zGap: number) => {
+    const pose = pushingHand(scale, 0.15);
+    const world = pose.image.map((p) => ({
+      x: (p.x * w) / 1000,
+      y: (p.y * h) / 1000,
+      z: 0,
+    }));
+    world[8].z = zGap;
+    g.observe({ ...pose, world }, w, h, t);
+  };
+  observe(0, 1, 0);
+  observe(60, 1, 0);
+  assert.ok(g.holding);
+  observe(130, 0.96, 0);
+  observe(220, 0.91, 0.043);
+  assert.equal(releases[0]?.motion?.forward, true);
 });
 
 test("a fast palm flick plus one clearly open hand launches before it leaves the camera", () => {

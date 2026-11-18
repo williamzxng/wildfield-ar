@@ -251,9 +251,7 @@ export class FloorCatch implements CatchWorld {
   }
 
   private carryBall() {
-    const y =
-      this.carry.y + (0.27 * this.radiusPx(this.heldDepth)) / this.height;
-    const goal = this.atDepth(this.carry.x, y, this.heldDepth);
+    const goal = this.atDepth(this.carry.x, this.carry.y, this.heldDepth);
     this.ball.position.lerpVectors(
       this.carryStart,
       goal,
@@ -326,6 +324,20 @@ export class FloorCatch implements CatchWorld {
       dy = (targetY - y) * this.height;
     const distance = Math.hypot(dx, dy),
       short = Math.min(this.width, this.height);
+    if (motion.forward) {
+      // A push into the scene can start low or in the throwing hand's side
+      // of the frame. Use phone aim and the hand's horizontal lane together.
+      const laneX = 0.72 * x + 0.28 * 0.5;
+      const sideways = (Math.abs(targetX - laneX) * this.width) / short;
+      const above = ((targetY - y) * this.height) / short;
+      const assist =
+        0.96 *
+        (1 - THREE.MathUtils.smoothstep(sideways, 0.15, 0.4)) *
+        (1 - THREE.MathUtils.smoothstep(above, 0.18, 0.5));
+      aim.x += (targetX - aim.x) * assist;
+      aim.y += (targetY - aim.y) * assist;
+      return aim;
+    }
     const vx = motion.vx * this.width,
       vy = motion.vy * this.height;
     const speed = Math.hypot(vx, vy);

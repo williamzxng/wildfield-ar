@@ -3,6 +3,7 @@ import type { BallKind } from "../game/encounter";
 import { createFieldBall } from "./fieldBallModel";
 import { disposeScene } from "./creature";
 import type { HandBallView } from "./handBall";
+import { pixelsPerMetre } from "./palmHold";
 
 /** Image landmarks use top-left normalized coordinates. World landmarks use metres. */
 export interface HandPoint {
@@ -528,29 +529,7 @@ export class RiggedHandModel {
     // Fit a weak-perspective scale to several palm baselines. Image XY then
     // stays registered exactly, while relative metric depth drives wrist roll,
     // finger flexion and self-occlusion. No absolute camera distance is needed.
-    let numerator = 0,
-      denominator = 0;
-    if (metric) {
-      for (const [a, b] of [
-        [0, 5],
-        [0, 9],
-        [0, 17],
-        [5, 17],
-      ]) {
-        const d = Math.hypot(
-          metric[a].x - metric[b].x,
-          metric[a].y - metric[b].y,
-        );
-        numerator +=
-          d *
-          Math.hypot(
-            (image[a].x - image[b].x) * w,
-            (image[a].y - image[b].y) * h,
-          );
-        denominator += d * d;
-      }
-    }
-    const pixelsPerMetre = denominator > 0.00005 ? numerator / denominator : 0;
+    const depthScale = pixelsPerMetre(image, metric, w, h);
     const wristZ = image[0].z ?? 0;
     const now = performance.now(),
       dt = now - this.lastPose;
@@ -564,8 +543,8 @@ export class RiggedHandModel {
     this.mesh.scale.x = handedness === "Right" ? -1 : 1;
     this.points.forEach((p, i) => {
       const z =
-        metric && pixelsPerMetre > 0
-          ? (metric[0].z! - metric[i].z!) * pixelsPerMetre
+        metric && depthScale > 0
+          ? (metric[0].z! - metric[i].z!) * depthScale
           : (wristZ - (image[i].z ?? wristZ)) * w;
       p.set(
         (image[i].x - 0.5) * w * this.mesh.scale.x,
@@ -700,7 +679,7 @@ export class RiggedHandRenderer {
         this.gripMask.position.set(
           (view.x - 0.5) * w,
           (0.5 - view.y) * h,
-          this.model.pinchDepth - view.radiusPx,
+          view.depth ?? 0,
         );
       } else if (this.gripMask) this.gripMask.visible = false;
     } else if (view) {
@@ -716,10 +695,7 @@ export class RiggedHandRenderer {
       this.ball = ball;
       ball.visible = true;
       ball.scale.setScalar(view.radiusPx / 0.3);
-      const z =
-        view.held && this.model.mesh.visible
-          ? this.model.pinchDepth - view.radiusPx
-          : 0;
+      const z = view.held && this.model.mesh.visible ? (view.depth ?? 0) : 0;
       ball.position.set((view.x - 0.5) * w, (0.5 - view.y) * h, z);
       ball.userData.setGlow(view.held ? 0.35 : 0);
     } else if (this.ball) {

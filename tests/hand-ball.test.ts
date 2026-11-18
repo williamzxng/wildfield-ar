@@ -39,8 +39,8 @@ for (const [w, h] of [
     ball.observe(next, w, h);
     const carried = ball.present(next.image, w, h);
     assert.ok(carried.held);
-    assert.equal(carried.x, 0.37);
-    assert.equal(carried.y, 0.49);
+    assert.ok(Math.abs(carried.x - 0.37) < 1e-7);
+    assert.ok(Math.abs(carried.y - (0.49 + (90 * 0.42) / h)) < 1e-7);
     const open = pose(0.37, 0.49, 0.68, w, h);
     assert.equal(ball.observe(open, w, h), false);
     assert.equal(ball.observe(open, w, h), true);

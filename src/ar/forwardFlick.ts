@@ -2,14 +2,35 @@ import { clamp } from "../game/encounter";
 import type { CatchMotion } from "./catchGesture";
 import type { HandPoint } from "./riggedHand";
 
-type PalmSize = { time: number; across: number; along: number };
+type PalmSize = { time: number; across: number; along: number; basis: string };
+
+// When a palm is edge-on, one projected span can be only a few pixels.
+// Use a visible diagonal and the remaining long span. Hand-relative world
+// landmarks give their foreshortening; their absolute position is irrelevant.
+function edgeSpan(
+  world: readonly HandPoint[] | undefined,
+  a: number,
+  b: number,
+  pixels: number,
+) {
+  if (world?.length !== 21 || pixels < 16) return NaN;
+  const dx = world[a].x - world[b].x;
+  const dy = world[a].y - world[b].y;
+  const dz = (world[a].z ?? 0) - (world[b].z ?? 0);
+  const facing = Math.hypot(dx, dy) / Math.hypot(dx, dy, dz);
+  return facing >= 0.55 ? pixels / facing : NaN;
+}
 
 /** A push along the viewing ray has little screen travel. Two perpendicular
  * palm spans shrinking together provide evidence of forward motion. Neither
  * span depends on the thumb or index fingertip opening up. */
 export class ForwardFlick {
   private samples: PalmSize[] = [];
-  private impulse?: PalmSize & { speed: number };
+  private impulse?: PalmSize & {
+    speed: number;
+    expires: number;
+    needsSnap: boolean;
+  };
 
   reset() {
     this.samples = [];
@@ -25,6 +46,7 @@ export class ForwardFlick {
     width: number,
     height: number,
     time: number,
+    world?: readonly HandPoint[],
   ) {
     if (
       image.length !== 21 ||
@@ -37,46 +59,88 @@ export class ForwardFlick {
         (image[a].x - image[b].x) * width,
         (image[a].y - image[b].y) * height,
       );
-    const sample = { time, across: span(5, 17), along: span(0, 9) };
-    if (!(sample.across >= 12 && sample.along >= 12)) return;
+    let across = span(5, 17),
+      along = span(0, 9);
+    let basis = "palm";
+    if (Math.min(across, along) < 12) {
+      basis = across < along ? "knuckles-edge" : "wrist-edge";
+      across =
+        across < along
+          ? edgeSpan(world, 0, 9, along)
+          : edgeSpan(world, 5, 17, across);
+      along = edgeSpan(world, 0, 17, span(0, 17));
+    }
+    if (!(across >= 12 && along >= 12)) return this.miss();
+    const sample = { time, across, along, basis };
+    if (this.samples.at(-1)?.basis !== basis) this.miss();
     const previous = this.samples.at(-1);
     if (previous && time <= previous.time) return;
     if (
       this.impulse &&
-      sample.across > this.impulse.across * 1.09 &&
-      sample.along > this.impulse.along * 1.09
+      this.impulse.basis === basis &&
+      sample.across > this.impulse.across * 1.055 &&
+      sample.along > this.impulse.along * 1.055
     )
       this.impulse = undefined;
-    this.samples = this.samples.filter((point) => time - point.time <= 340);
+    this.samples = this.samples.filter((point) => time - point.time <= 440);
     if (
       previous &&
-      sample.across < previous.across * 0.995 &&
-      sample.along < previous.along * 0.995
+      sample.across < previous.across &&
+      sample.along < previous.along
     ) {
       for (const from of this.samples) {
         const dt = time - from.time;
-        if (dt < 45) continue;
+        if (dt < 35) continue;
         const across = 1 - sample.across / from.across;
         const along = 1 - sample.along / from.along;
-        const shrink = Math.min(across, along);
+        const shrink = (across + along) / 2;
         const speed = (1000 * shrink) / dt;
         if (
-          shrink >= 0.13 &&
-          shrink <= 0.48 &&
-          Math.abs(across - along) <= 0.1 &&
-          speed >= 0.65
-        ) {
-          this.impulse = { ...sample, speed: clamp(speed, 0.65, 2.2) };
-          break;
-        }
+          Math.min(across, along) < 0.025 ||
+          Math.max(across, along) > 0.48 ||
+          Math.abs(across - along) > Math.min(0.12, shrink * 1.1) ||
+          Math.min(from.across - sample.across, from.along - sample.along) <
+            1.3 ||
+          speed < 0.26
+        )
+          continue;
+        const needsSnap = shrink < 0.055;
+        if (needsSnap && (shrink < 0.033 || speed < 0.33)) continue;
+        if (
+          needsSnap &&
+          this.impulse &&
+          !this.impulse.needsSnap &&
+          time <= this.impulse.expires
+        )
+          continue;
+        this.impulse = {
+          ...sample,
+          speed: clamp(0.72 + speed, 0.9, 2.4),
+          needsSnap,
+          expires: time + clamp((time - previous.time) * 2.5, 230, 380),
+        };
+        break;
       }
     }
     this.samples.push(sample);
   }
 
-  motion(time: number): CatchMotion | null {
+  motion(time: number, briskOpening = false): CatchMotion | null {
     const pulse = this.impulse;
-    if (!pulse || time < pulse.time || time - pulse.time > 190) return null;
-    return { vx: 0, vy: 0, speed: pulse.speed, style: "normal", spin: 0 };
+    if (
+      !pulse ||
+      time < pulse.time ||
+      time > pulse.expires ||
+      (pulse.needsSnap && !briskOpening)
+    )
+      return null;
+    return {
+      vx: 0,
+      vy: 0,
+      speed: pulse.speed,
+      style: "normal",
+      spin: 0,
+      forward: true,
+    };
   }
 }

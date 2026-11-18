@@ -728,7 +728,13 @@ export class HandOverlay {
       this.renderer ??= new RiggedHandRenderer(this.canvas, this.sharedARScene);
       const width = this.canvas.clientWidth,
         height = this.canvas.clientHeight;
-      const view = this.ball.present(pose.image, width, height);
+      const view = this.ball.present(
+        pose.image,
+        width,
+        height,
+        pose.world,
+        pose.handedness,
+      );
       const last = this.displayedBall;
       if (
         checkProjectionOnly &&

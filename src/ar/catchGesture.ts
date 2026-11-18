@@ -8,8 +8,11 @@ import { grip, metricPinchGap, type HandBallView } from "./handBall";
 import { maxHandGapMs, type HandPose } from "./handMotion";
 import type { HandPoint } from "./riggedHand";
 import { ForwardFlick } from "./forwardFlick";
+import { palmHold } from "./palmHold";
 
-export type CatchMotion = NonNullable<ReturnType<typeof readGesture>>;
+export type CatchMotion = NonNullable<ReturnType<typeof readGesture>> & {
+  forward?: boolean;
+};
 export interface CatchTarget {
   kind: BallKind;
   x: number;
@@ -72,13 +75,15 @@ export class CatchGesture {
   private sawOpen = false;
   private missing = 0;
   private pinchGap = 0;
+  private pinchDepth?: number;
+  private lastClosedAt = 0;
   private recent?: { motion: CatchMotion; end: Sample };
   private readonly forward = new ForwardFlick();
   private votes = 0;
   private hand?: string;
   private lastCapture = -Infinity;
   private history: Sample[] = [];
-  private anchor?: Grip;
+  private anchor?: ReturnType<typeof palmHold>;
   private opening?: {
     x: number;
     y: number;
@@ -118,15 +123,25 @@ export class CatchGesture {
     }
     this.missing = 0;
     const depth = metricPinchGap(pose.world);
+    const carrying = this.holding;
+    if (!carrying && !this.approach(measured, depth, width, height))
+      return previous !== this.held;
     const sample = palmSample(pose.image, time, width, height);
-    if (this.held) {
-      this.forward.record(pose.image, width, height, time);
-      this.carry(measured, sample, depth, width, height);
-    } else if (this.approach(measured, depth, width, height)) {
+    this.anchor = palmHold(
+      pose.image,
+      width,
+      height,
+      this.radiusFraction * Math.min(width, height),
+      this.hand,
+      pose.world,
+    );
+    if (!carrying) {
       this.history = [sample];
       this.forward.reset();
-      this.forward.record(pose.image, width, height, time);
+      this.lastClosedAt = time;
     }
+    this.forward.record(pose.image, width, height, time, pose.world);
+    if (carrying) this.carry(measured, sample, depth, width, height);
     return previous !== this.held;
   }
 
@@ -190,8 +205,8 @@ export class CatchGesture {
       return false;
     this.held = best.kind;
     this.radiusFraction = radius;
-    this.anchor = measured;
     this.pinchGap = measured.gap;
+    this.pinchDepth = depth;
     this.clearMagnet();
     return true;
   }
@@ -208,8 +223,15 @@ export class CatchGesture {
     // Compare with this hand's actual pinch so a relaxed grasp doesn't need
     // the same opening excursion as tightly touching fingertips.
     this.pinchGap = Math.min(this.pinchGap, measured.gap);
-    const separated =
-      measured.gap >= 0.32 && measured.gap - this.pinchGap >= 0.14;
+    if (depth !== undefined)
+      this.pinchDepth = Math.min(this.pinchDepth ?? depth, depth);
+    const gapChange = measured.gap - this.pinchGap;
+    const depthChange = depth === undefined ? 0 : depth - this.pinchDepth!;
+    const openingTravel = Math.max(gapChange, depthChange);
+    if (openingTravel <= 0.1) this.lastClosedAt = sample.t;
+    const briskOpening =
+      openingTravel >= Math.max(0.19, (sample.t - this.lastClosedAt) * 0.0012);
+    const separated = measured.gap >= 0.32 && gapChange >= 0.14;
     const depthAgrees = depth === undefined || depth >= 0.32;
     this.history.push(sample);
     this.history = this.history
@@ -246,27 +268,48 @@ export class CatchGesture {
       if (d <= Math.max(short * 0.13, measured.palm * 0.7))
         motion = this.recent.motion;
     }
-    motion ??= this.forward.motion(sample.t);
+    // A real push has a little image wobble, particularly as the wrist tilts.
+    // Keep significant sideways sweeps, but give a measured depth impulse
+    // precedence over that wobble.
+    const push = this.forward.motion(sample.t, briskOpening);
+    if (push) {
+      const start = this.history.find((p) => sample.t - p.t <= 250)!;
+      const travel = Math.hypot(
+        (sample.x - start.x) * width,
+        (sample.y - start.y) * height,
+      );
+      if (!motion || (motion.speed < 0.72 && travel < short * 0.075))
+        motion = push;
+    }
+    const openedInDepth =
+      !!push && depth !== undefined && depth >= 0.4 && depthChange >= 0.16;
     const openingNow =
+      openedInDepth ||
       (separated && motion && depthAgrees) ||
       measured.gap >= 0.59 ||
       (measured.gap >= 0.43 && depth !== undefined && depth >= 0.69);
     if (!openingNow) {
       this.votes = 0;
       this.opening = undefined;
-      this.anchor = measured;
       return;
     }
-    // Finger separation moves the pinch midpoint even on a still palm. Aim
-    // from the last closed grip transported with the measured palm instead.
+    // Opening the fingers leaves the palm socket at the same physical point.
     this.opening ??= {
-      x: previous ? this.anchor!.x + sample.x - previous.x : measured.x,
-      y: previous ? this.anchor!.y + sample.y - previous.y : measured.y,
+      x: this.anchor!.x,
+      y: this.anchor!.y,
       t: sample.t,
       motion,
     };
+    // Finger opening can arrive one inference before forward extension. Give
+    // that next frame a chance to launch a pending, otherwise still release.
+    if (!this.opening.motion && push && sample.t - this.opening.t <= 280)
+      this.opening.motion = push;
     this.votes++;
-    if (this.votes < 2 && !(depthAgrees && separated)) return;
+    if (
+      this.votes < 2 &&
+      !(this.opening.motion && depthAgrees && (separated || openedInDepth))
+    )
+      return;
     const { x, y, t, motion: release } = this.opening;
     this.world.release(
       x,
@@ -284,14 +327,27 @@ export class CatchGesture {
     image: readonly HandPoint[] | undefined,
     width: number,
     height: number,
+    world?: readonly HandPoint[],
+    handedness = this.hand,
   ): HandBallView | undefined {
     if (!this.held || !this.anchor || width <= 0 || height <= 0) return;
-    const shown = (image && grip(image, width, height)) || this.anchor;
+    const shown =
+      image?.length === 21
+        ? palmHold(
+            image,
+            width,
+            height,
+            this.radiusFraction * Math.min(width, height),
+            handedness,
+            world,
+          )
+        : this.anchor;
     this.world.move(shown.x, shown.y, this.radiusFraction);
     const visible = this.world.view?.(width, height);
     return {
       x: visible?.x ?? shown.x,
       y: visible?.y ?? shown.y,
+      depth: shown.depth,
       radiusPx:
         visible?.radiusPx ?? this.radiusFraction * Math.min(width, height),
       held: true,
