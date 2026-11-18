@@ -99,20 +99,46 @@ test("a wall, an overhead plane, a distant hit, and an unstable hit cannot be pl
   }
 });
 
-test("placement requires an explicit tap and a current stable hit", () => {
+test("tapping through a brief hit gap places the last displayed floor pose", () => {
   const f = fixture();
   f.ready();
   assert.equal(f.update(390), "ready");
-  f.placement.place();
   f.setGround(null);
-  assert.equal(f.update(405), "scanning");
-  f.setGround(level);
-  assert.equal(f.update(420), "scanning");
+  assert.equal(f.update(405), "ready");
+  assert.equal(f.update(510), "ready");
+  assert.equal(f.placement.placed, false);
+  f.placement.place();
+  assert.equal(f.update(550), "placed");
+  assert.deepEqual(f.placement.matrix.toArray(), level.toArray());
+});
+
+test("prolonged hit loss expires the ring and discards a stale tap", () => {
+  const f = fixture();
+  f.ready();
+  f.setGround(null);
   assert.equal(f.update(650), "ready");
   f.placement.place();
-  assert.equal(f.update(935), "scanning");
-  assert.equal(f.update(1165), "ready");
+  assert.equal(f.update(900), "scanning");
   assert.equal(f.placement.placed, false);
+  f.setGround(level);
+  assert.equal(f.update(910), "scanning");
+  assert.equal(f.update(1140), "ready");
+});
+
+test("brief camera jitter between tap and valid hit cannot move the placed model", async () => {
+  const f = fixture();
+  f.anchorFactory(async () => f.anchor);
+  f.ready();
+  const shiftedHit = level.clone().setPosition(0.12, -1.5, -1.4);
+  f.placement.place();
+  f.setGround(shiftedHit);
+  f.setAnchorPose(shiftedHit);
+  assert.equal(f.update(260), "placed");
+  await Promise.resolve();
+  assert.equal(f.update(275), "placed");
+  for (let i = 0; i < 16; ++i) {
+    assert.ok(Math.abs(f.placement.matrix.elements[i] - level.elements[i]) < 1e-9);
+  }
 });
 
 test("a placed local transform survives camera translation, new hits, and temporary loss", () => {

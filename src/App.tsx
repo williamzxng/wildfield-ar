@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Crosshair,
+  Hand,
   Leaf,
   Move,
   RotateCcw,
@@ -10,7 +11,12 @@ import {
 } from "lucide-react";
 import { NativeFloorAR } from "./ar/NativeFloorAR";
 import { CameraFloorAR } from "./ar/CameraFloorAR";
-import type { FloorOptions, FloorSession, FloorStatus } from "./ar/types";
+import type {
+  FloorOptions,
+  FloorSession,
+  FloorStatus,
+  HandStatus,
+} from "./ar/types";
 import "./floor-view.css";
 
 type View = "idle" | "starting" | "ending" | "error" | FloorStatus;
@@ -39,6 +45,7 @@ export default function App() {
   const [driver, setDriver] = useState<Driver>("native");
   const [supported, setSupported] = useState<boolean | null>(null);
   const [message, setMessage] = useState("");
+  const [hand, setHand] = useState<HandStatus>("loading");
   const [waitingHint, setWaitingHint] = useState(false);
 
   useEffect(() => {
@@ -87,10 +94,10 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [view]);
 
-  function end() {
+  function end(switchToCamera = false) {
     const current = session.current;
     if (!current) return;
-    ++generation.current;
+    const id = ++generation.current;
     session.current = null;
     setView("ending");
     void current
@@ -98,8 +105,10 @@ export default function App() {
       .catch(() => {})
       .finally(() => {
         current.dispose();
+        if (generation.current !== id) return;
         setView("idle");
         setMessage("");
+        if (switchToCamera) start("camera");
       });
   }
 
@@ -112,6 +121,7 @@ export default function App() {
     }
     const id = ++generation.current;
     setMessage("");
+    setHand("loading");
     setDriver(method);
     setView("starting");
     const fail = (reason: string) => {
@@ -129,6 +139,9 @@ export default function App() {
       overlay: overlay.current,
       onStatus: (status) => {
         if (id === generation.current) setView(status);
+      },
+      onHandStatus: (status) => {
+        if (id === generation.current) setHand(status);
       },
       onEnd: () => {
         if (id !== generation.current || !started) return;
@@ -166,6 +179,7 @@ export default function App() {
       className="floor-app"
       data-floor-state={view}
       data-floor-driver={driver}
+      data-hand-state={intro || busy ? undefined : hand}
     >
       <div
         ref={host}
@@ -188,7 +202,10 @@ export default function App() {
             />
             <div className="launch-copy">
               <h1>Place Mossprout</h1>
-              <p>Find a patch of floor and bring Mossprout into your room.</p>
+              <p>
+                Place Mossprout on your floor, then bring a hand into view to
+                see your fingers move.
+              </p>
               {message && (
                 <p className="floor-error" role="alert">
                   {message}
@@ -232,9 +249,25 @@ export default function App() {
               <div className="creature-name">
                 <Leaf size={16} /> Mossprout
               </div>
+              {!busy && (
+                <div
+                  className="hand-indicator"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <Hand size={15} aria-hidden />
+                  {hand === "tracked"
+                    ? "Hand tracked"
+                    : hand === "loading"
+                      ? "Loading hands…"
+                      : hand === "searching"
+                        ? "Show your hand"
+                        : "Hands unavailable"}
+                </div>
+              )}
               <button
                 className="end-ar"
-                onClick={end}
+                onClick={() => end()}
                 aria-label="End AR"
                 disabled={view === "ending"}
               >
@@ -266,6 +299,15 @@ export default function App() {
                   Place here
                 </button>
               )}
+              {driver === "native" &&
+                hand === "camera-unavailable" &&
+                !busy && (
+                  <button className="hand-switch" onClick={() => end(true)}>
+                    {view === "placed" || view === "lost"
+                      ? "Enable hands & rescan floor"
+                      : "Switch camera to track hands"}
+                  </button>
+                )}
               {(view === "placed" || view === "lost") && (
                 <button
                   className="reposition"

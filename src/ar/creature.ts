@@ -7,7 +7,7 @@ export function createFloorCreature(): THREE.Group {
   const group = new THREE.Group();
   const model = createMonster();
   group.add(contactShadow(), model);
-  group.scale.setScalar(0.26);
+  group.scale.setScalar(0.34);
   group.userData.pose = model.userData.pose;
   return group;
 }

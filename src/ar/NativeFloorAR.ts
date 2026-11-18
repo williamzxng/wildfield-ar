@@ -1,10 +1,12 @@
 import * as THREE from "three";
+import { NativeHandCamera } from "./nativeHandCamera";
 import {
   addCreatureLights,
   createFloorCreature,
   disposeScene,
 } from "./creature";
 import type { FloorOptions, FloorSession, FloorStatus } from "./types";
+import { StableFloorTarget } from "./StableFloorTarget";
 
 const floorNormalY = Math.cos((15 * Math.PI) / 180);
 
@@ -18,17 +20,18 @@ export class NativeFloorPose {
   readonly matrix = new THREE.Matrix4();
   facing = 0;
   private anchor: XRAnchor | null = null;
+  private readonly anchorOffset = new THREE.Matrix4();
   private generation = 0;
   private pending = false;
-  private stableSince: number | null = null;
-  private lastHitAt = -Infinity;
+  private readonly target = new StableFloorTarget();
+  private readonly tapped = new THREE.Matrix4();
   private candidate = new THREE.Matrix4();
-  private origin = new THREE.Vector3();
   private point = new THREE.Vector3();
   private inverse = new THREE.Matrix4();
 
   place() {
     this.pending = this.status === "ready";
+    if (this.pending) this.tapped.copy(this.matrix);
   }
 
   reset() {
@@ -38,7 +41,7 @@ export class NativeFloorPose {
     this.pending = false;
     this.placed = false;
     this.status = "scanning";
-    this.stableSince = null;
+    this.target.reset();
   }
 
   referenceReset() {
@@ -50,7 +53,7 @@ export class NativeFloorPose {
 
   lost(): FloorStatus {
     this.pending = false;
-    this.stableSince = null;
+    this.target.reset();
     return (this.status = "lost");
   }
 
@@ -69,7 +72,9 @@ export class NativeFloorPose {
           return this.lost();
         const pose = frame.getPose(this.anchor.anchorSpace, reference);
         if (!pose || pose.emulatedPosition) return this.lost();
-        this.matrix.fromArray(pose.transform.matrix);
+        this.matrix
+          .fromArray(pose.transform.matrix)
+          .multiply(this.anchorOffset);
       }
       return (this.status = "placed");
     }
@@ -97,36 +102,48 @@ export class NativeFloorPose {
         break;
       }
     }
-    if (!floor) {
+    const target = this.target.observe(floor ? this.point : null, now);
+    if (!target) {
       this.pending = false;
-      this.stableSince = null;
       return (this.status = "scanning");
     }
-    if (
-      this.stableSince === null ||
-      now - this.lastHitAt > 250 ||
-      this.origin.distanceToSquared(this.point) > 0.08 ** 2
-    ) {
-      this.stableSince = now;
-      this.origin.copy(this.point);
-      this.pending = false;
-    }
-    this.lastHitAt = now;
-    this.matrix.copy(this.candidate);
-    if (now - this.stableSince < 220) return (this.status = "scanning");
+    if (this.target.updated)
+      this.matrix.copy(this.candidate).setPosition(target);
     if (!this.pending) return (this.status = "ready");
 
     this.pending = false;
     this.placed = true;
+    // Commit the ring the user actually tapped, even if this frame missed
+    // a floor hit or the phone shifted slightly during the tap.
+    this.matrix.copy(this.tapped);
     this.point
       .set(eye.x, eye.y, eye.z)
       .applyMatrix4(this.inverse.copy(this.matrix).invert());
     this.facing = Math.atan2(this.point.x, this.point.z);
     const generation = ++this.generation;
     try {
-      floor
-        .createAnchor?.()
-        .then((anchor) => {
+      let request: Promise<XRAnchor> | undefined;
+      this.anchorOffset.identity();
+      if (this.target.updated && floor?.createAnchor) {
+        // Hit anchors live at the raw hit. Keep the visual offset so smoothing
+        // cannot cause a jump on the first frame that exposes the anchor.
+        if (!this.candidate.equals(this.matrix))
+          this.anchorOffset.copy(this.candidate).invert().multiply(this.matrix);
+        request = floor.createAnchor();
+      } else if (
+        frame.createAnchor &&
+        typeof XRRigidTransform !== "undefined"
+      ) {
+        const position = new THREE.Vector3();
+        const orientation = new THREE.Quaternion();
+        this.matrix.decompose(position, orientation, new THREE.Vector3());
+        request = frame.createAnchor(
+          new XRRigidTransform(position, orientation),
+          reference,
+        );
+      }
+      request
+        ?.then((anchor) => {
           if (generation === this.generation) this.anchor = anchor;
           else anchor.delete();
         })
@@ -147,6 +164,7 @@ export class NativeFloorAR implements FloorSession {
   private reference: XRReferenceSpace | null = null;
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene | null = null;
+  private handCamera: NativeHandCamera | null = null;
   private generation = 0;
   private active = false;
   private requesting = false;
@@ -168,7 +186,9 @@ export class NativeFloorAR implements FloorSession {
       // This must be the first async browser call of the user's start gesture.
       const session = await navigator.xr.requestSession("immersive-ar", {
         requiredFeatures: ["local", "hit-test"],
-        optionalFeatures: ["anchors", "dom-overlay"],
+        optionalFeatures: this.options.onHandStatus
+          ? ["anchors", "dom-overlay", "camera-access"]
+          : ["anchors", "dom-overlay"],
         domOverlay: { root: this.options.overlay },
       });
       if (generation !== this.generation) {
@@ -177,6 +197,11 @@ export class NativeFloorAR implements FloorSession {
       }
       this.session = session;
       session.addEventListener("end", this.finish, { once: true });
+      if (this.options.onHandStatus && !session.domOverlayState) {
+        throw new Error(
+          "This AR session cannot display finger joints. Use camera tracking to see your hand.",
+        );
+      }
       const renderer = new THREE.WebGLRenderer({
         alpha: true,
         antialias: true,
@@ -243,6 +268,17 @@ export class NativeFloorAR implements FloorSession {
       marker.visible = false;
       scene.add(anchorRoot, marker);
       const camera = new THREE.PerspectiveCamera();
+      if (this.options.onHandStatus) {
+        if (session.enabledFeatures?.includes("camera-access")) {
+          this.handCamera = new NativeHandCamera(
+            renderer,
+            this.options.overlay,
+            this.options.onHandStatus,
+          );
+        } else {
+          this.options.onHandStatus("camera-unavailable");
+        }
+      }
       session.addEventListener("select", this.select);
       this.options.overlay.addEventListener(
         "beforexrselect",
@@ -269,6 +305,7 @@ export class NativeFloorAR implements FloorSession {
           creature.userData.pose(now / 1000);
         }
         this.report(status);
+        this.handCamera?.update(now, frame, reference);
         renderer.render(scene, camera);
       };
       renderer.setAnimationLoop((now, frame) => {
@@ -352,6 +389,8 @@ export class NativeFloorAR implements FloorSession {
     }
     this.source = null;
     this.pose.reset();
+    this.handCamera?.dispose();
+    this.handCamera = null;
     if (this.scene) disposeScene(this.scene);
     this.scene = null;
     const renderer = this.renderer;
