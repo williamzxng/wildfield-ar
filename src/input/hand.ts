@@ -36,21 +36,18 @@ export const pinchSettings = {
   smoothingMs: 28,
 };
 
-// Converts uncropped MediaPipe coordinates into coordinates on the centered, cover-fit video.
-export function coverPoints(
-  points: Point[],
+// Crop before inference. MediaPipe downsizes its input, so an offscreen portion of
+// a wide sensor can otherwise consume most of the palm detector's resolution.
+export function visibleCameraRect(
   vw: number,
   vh: number,
   w: number,
   h: number,
-): Point[] {
+) {
   const scale = Math.max(w / vw, h / vh);
-  const scaleX = (vw * scale) / w,
-    scaleY = (vh * scale) / h;
-  return points.map((p) => ({
-    x: 0.5 + (p.x - 0.5) * scaleX,
-    y: 0.5 + (p.y - 0.5) * scaleY,
-  }));
+  const width = w / scale;
+  const height = h / scale;
+  return { x: (vw - width) / 2, y: (vh - height) / 2, width, height };
 }
 
 export class HandGesture {
@@ -82,47 +79,39 @@ export class HandGesture {
     if (t - this.lastSeen >= pinchSettings.lostAfterMs) this.clear();
   }
 
-  frame(
-    raw: Point[],
-    confidence: number,
-    t: number,
-    vw: number,
-    vh: number,
-    w: number,
-    h: number,
-  ) {
-    if (raw.length !== 21 || !vw || !vh || !w || !h) {
+  frame(raw: Point[], confidence: number, t: number, w: number, h: number) {
+    if (raw.length !== 21 || !w || !h) {
       this.missing(t);
       return;
     }
-    if (t - this.lastSeen >= pinchSettings.lostAfterMs) this.clear();
-    const points = coverPoints(raw, vw, vh, w, h);
+    // Two consecutive successful detections still describe a pinch when the
+    // device takes more than 200 ms per inference. Missing frames handle loss.
+    if (t - this.lastSeen >= 1000) this.clear();
+    const points = raw;
     const index = points[8],
       thumb = points[4];
-    const x = (thumb.x + index.x) / 2,
-      y = (thumb.y + index.y) / 2;
-    if (x < 0 || x > 1 || y < 0 || y > 1) {
-      this.missing(t);
-      return;
-    }
+    const x = clamp((thumb.x + index.x) / 2, 0, 1),
+      y = clamp((thumb.y + index.y) / 2, 0, 1);
 
     // Measure in camera pixels so portrait crops and non-square sensors preserve finger geometry.
     const distance = (a: number, b: number) =>
-      Math.hypot((raw[a].x - raw[b].x) * vw, (raw[a].y - raw[b].y) * vh);
+      Math.hypot((raw[a].x - raw[b].x) * w, (raw[a].y - raw[b].y) * h);
     const palmSize = Math.max(distance(0, 9), distance(5, 17), 1);
     const gap = distance(4, 8) / palmSize;
     const closeThreshold =
-      pinchSettings.closeFractionOfPalm * Math.sqrt(clamp(this.sensitivity, 0.65, 1.5));
+      pinchSettings.closeFractionOfPalm *
+      Math.sqrt(clamp(this.sensitivity, 0.65, 1.5));
     const change = this.pinching
       ? gap > closeThreshold + pinchSettings.releaseHysteresis
       : gap < closeThreshold;
     this.pendingFrames = change ? this.pendingFrames + 1 : 0;
     const angle = Math.atan2(
-      (raw[9].y - raw[0].y) * vh,
-      (raw[9].x - raw[0].x) * vw,
+      (raw[9].y - raw[0].y) * h,
+      (raw[9].x - raw[0].x) * w,
     );
     const previous = this.anchor;
-    const blend = 1 - Math.exp(-Math.max(1, t - this.lastSeen) / pinchSettings.smoothingMs);
+    const blend =
+      1 - Math.exp(-Math.max(1, t - this.lastSeen) / pinchSettings.smoothingMs);
     const sx = previous ? previous.x + (x - previous.x) * blend : x;
     const sy = previous ? previous.y + (y - previous.y) * blend : y;
     const lastAngle = previous?.angle ?? angle;
@@ -221,10 +210,14 @@ export class HandTracker {
         await load("CPU");
       }
       signal.throwIfAborted();
-
+      const input = document.createElement("canvas");
+      const context = input.getContext("2d", { alpha: false });
+      if (!context) throw new Error("Camera frame conversion is unavailable.");
       let lastVideoTime = -1,
         lastFrame = -Infinity,
         interval = 42;
+      let lastProgress = performance.now();
+      let attemptedResume = false;
       const schedule = () => {
         if (
           !signal.aborted &&
@@ -235,12 +228,10 @@ export class HandTracker {
           this.animation = requestAnimationFrame(processFrame);
         }
       };
-      const fail = () => {
+      const fail = (reason = "Hand tracking was interrupted.") => {
         if (signal.aborted) return;
         this.stop();
-        this.callbacks.error(
-          "Hand tracking was interrupted. Try enabling it again or use touch controls.",
-        );
+        this.callbacks.error(reason);
       };
       const processFrame = (t: number) => {
         this.animation = 0;
@@ -248,24 +239,55 @@ export class HandTracker {
         const video = this.video;
         if (
           video.readyState >= 2 &&
+          video.videoWidth > 0 &&
+          video.videoHeight > 0 &&
+          this.surface.clientWidth > 0 &&
+          this.surface.clientHeight > 0 &&
           video.currentTime !== lastVideoTime &&
           t - lastFrame >= interval
         ) {
           lastVideoTime = video.currentTime;
           lastFrame = t;
+          lastProgress = t;
+          attemptedResume = false;
           const before = performance.now();
           try {
-            const result = this.model.detectForVideo(video, t);
+            const rect = visibleCameraRect(
+              video.videoWidth,
+              video.videoHeight,
+              this.surface.clientWidth,
+              this.surface.clientHeight,
+            );
+            const downsample = Math.min(
+              1,
+              640 / Math.max(rect.width, rect.height),
+            );
+            const width = Math.max(1, Math.round(rect.width * downsample));
+            const height = Math.max(1, Math.round(rect.height * downsample));
+            if (width !== input.width || height !== input.height) {
+              input.width = width;
+              input.height = height;
+            }
+            context.drawImage(
+              video,
+              rect.x,
+              rect.y,
+              rect.width,
+              rect.height,
+              0,
+              0,
+              width,
+              height,
+            );
+            const result = this.model.detectForVideo(input, t);
             const raw = result.landmarks[0];
             if (raw) {
               this.gestures.frame(
                 raw,
                 result.handedness[0]?.[0]?.score ?? 0,
                 t,
-                video.videoWidth,
-                video.videoHeight,
-                this.surface.clientWidth,
-                this.surface.clientHeight,
+                width,
+                height,
               );
             } else this.gestures.missing(t);
           } catch {
@@ -277,11 +299,27 @@ export class HandTracker {
             this.gestures.clear();
             this.model.close();
             this.model = null;
-            void load("CPU").then(schedule, fail);
+            void load("CPU").then(
+              () => {
+                lastProgress = performance.now();
+                schedule();
+              },
+              () => fail(),
+            );
             return;
           }
           interval = clamp((performance.now() - before) * 2, 42, 105);
-        } else if (t - lastFrame >= pinchSettings.lostAfterMs) this.gestures.missing(t);
+        } else if (t - lastProgress > 1800) {
+          this.gestures.clear();
+          if (!attemptedResume) {
+            attemptedResume = true;
+            void video.play().catch(() => {});
+          }
+          if (t - lastProgress > 6500) {
+            fail("Camera frames stopped. Restart the camera to use your hand.");
+            return;
+          }
+        }
         schedule();
       };
       document.addEventListener(
@@ -291,7 +329,11 @@ export class HandTracker {
             cancelAnimationFrame(this.animation);
             this.animation = 0;
             this.gestures.clear();
-          } else schedule();
+          } else {
+            lastProgress = performance.now();
+            attemptedResume = false;
+            schedule();
+          }
         },
         { signal },
       );

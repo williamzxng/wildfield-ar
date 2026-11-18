@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { coverPoints, HandGesture, type HandStatus } from "../src/input/hand";
+import {
+  visibleCameraRect,
+  HandGesture,
+  type HandStatus,
+} from "../src/input/hand";
 
 // In square camera coordinates the wrist-to-middle-MCP distance here is 0.2.
 function landmarks(gap: number, offsetY = 0) {
@@ -27,7 +31,7 @@ function setup() {
     error: () => assert.fail(),
   });
   const frame = (gap: number, t: number, dy = 0) =>
-    gesture.frame(landmarks(gap, dy), 0.95, t, 100, 100, 100, 100);
+    gesture.frame(landmarks(gap, dy), 0.95, t, 100, 100);
   return { events, statuses, gesture, frame };
 }
 
@@ -65,18 +69,33 @@ test("brief detection gaps are tolerated and losing a held hand cancels without 
   assert.equal(statuses.filter((s) => !s.detected).length, 1);
 });
 
-test("points are registered to the visible part of a cover-fit camera", () => {
-  const points = coverPoints(
-    [
-      { x: 0.5, y: 0.5 },
-      { x: 0.75, y: 0 },
-    ],
-    1920,
-    1080,
-    400,
-    400,
-  );
-  assert.deepEqual(points[0], { x: 0.5, y: 0.5 });
-  assert.ok(Math.abs(points[1].x - 0.94444) < 0.0001);
-  assert.equal(points[1].y, 0);
+test("model input matches the centered cover-fit camera after rotation", () => {
+  assert.deepEqual(visibleCameraRect(1920, 1080, 300, 600), {
+    x: 690,
+    y: 0,
+    width: 540,
+    height: 1080,
+  });
+  assert.deepEqual(visibleCameraRect(1080, 1920, 600, 300), {
+    x: 0,
+    y: 690,
+    width: 1080,
+    height: 540,
+  });
+  assert.deepEqual(visibleCameraRect(1280, 720, 640, 360), {
+    x: 0,
+    y: 0,
+    width: 1280,
+    height: 720,
+  });
+});
+
+test("slow consecutive positive frames can still grab and release", () => {
+  const { events, frame } = setup();
+  frame(0.03, 0);
+  frame(0.03, 240);
+  frame(0.03, 480, -0.03);
+  frame(0.15, 720, -0.12);
+  frame(0.15, 960, -0.24);
+  assert.deepEqual(events, ["grab", "move", "move", "release"]);
 });

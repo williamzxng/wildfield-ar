@@ -11,20 +11,18 @@ npm ci
 npm run dev
 ```
 
-Open the local address Vite prints. Desktop starts in Mosswood Grove, a playable practice habitat. Choose a ball, hold the pointer in the clearing, drag toward Mossprout, and release while moving. You can also drag directly from a ball in the loadout.
+Open the local address Vite prints. The game requests the camera on entry. For a desktop practice encounter, dismiss the permission prompt and use the grove. Click a ball in the wheel, then drag the equipped ball toward Mossprout and release while moving.
 
-For a repeatable desktop test, open **Settings → Developer tools**, choose **Force success** or **Force escape**, then **Simulate throw**. Turn on live statistics to see the collision, shake count, estimated speed, and probability. **Reset encounter** works during flight and during capture.
+For a repeatable test, open **Encounter settings → Developer tools**, choose **Force success** or **Force escape**, then **Simulate throw**. **Restart encounter** restores the wheel and recenters the creature.
 
 ## Play on a smartphone
 
-1. Open the game at a trusted HTTPS address in Safari or Chrome. A touch device requests camera permission on entry. If your browser defers the request, tap **Hand tracking**. The camera request prefers the rear lens and requests video only.
-2. Point the camera down toward an open patch of floor. The **Camera AR** label identifies the estimated-floor mode. Open **Settings → Ground placement** to adjust size and alignment.
-3. Select a capture ball. Hold the phone in one hand and bring the other hand into the rear camera’s view. Keep the whole hand visible until the prompt changes to **Pinch to grab a ball**.
-4. Bring your thumb and index fingertip together. The ball follows the pinch. Move toward Mossprout on screen and open your pinch during the movement. A lateral arc can produce a curve throw. A stationary release puts the ball away.
-5. Watch a hit open the shell, draw the creature inside, and drop the ball to the floor. It can escape on any of the three shakes. After a catch, tap **New encounter**.
-6. Switch to **Touch** at any time. **Turn camera off** releases the stream and returns to the grove. A denied permission, missing camera, or failed tracker leaves the touch game available.
-
-**Spatial AR** is available under **Settings → Ground placement** on compatible immersive-AR devices. Scan a level surface until a reticle appears, then tap to place Mossprout. This mode uses touch. The browser owns its immersive camera stream.
+1. Open the HTTPS link in Safari or Chrome and allow camera access. Point the rear camera at a textured patch of floor. Mossprout appears automatically.
+2. Move your free hand into the rear camera view. A cursor follows your fingers. Move left or right to highlight a ball in the wheel, then pinch your thumb and index finger. The wheel closes and the ball follows your pinch.
+3. Flick toward Mossprout and open your fingers while moving. To throw with touch, tap a ball in the wheel, then swipe the equipped ball up toward the creature. Touch works while hand tracking is enabled.
+4. After a miss or escape, the equipped ball returns. Use the wheel icon to change balls. After a catch, tap **New encounter**.
+5. On compatible phones, open **Encounter settings → Ground placement → Start surface tracking** for WebXR placement. A stable horizontal hit spawns Mossprout, or you can tap a valid reticle to place it immediately. Immersive mode uses touch.
+6. **Switch to practice** stops the camera. The gear menu also contains sound, hand landmarks, sensitivity, placement adjustments, and live statistics.
 
 ### Test on a phone without a hosting account
 
@@ -47,14 +45,14 @@ Deploy the contents of **dist/** at the root of an HTTPS origin. For Vercel or N
 | Mode | Placement and input |
 | --- | --- |
 | Practice | The illustrated grove is a static background. The creature, ball, shadows, rings, particles, and projectile are rendered in a shared 3D scene. Mouse and touch use the same throw recognizer. |
-| Camera AR | One unmirrored camera feed supplies both the backdrop and MediaPipe. The virtual ground stays fixed relative to the view. Manual size and offset controls approximate floor alignment. This mode provides no world tracking, real-world depth, or occlusion. |
+| Camera AR | One unmirrored camera feed supplies both the backdrop and MediaPipe. A local image tracker follows textured patches near the feet during small camera movements. It estimates image translation. On featureless floors or after large movements, use Restart encounter to recenter. Metric depth, room-scale world anchoring, and occlusion require additional device capabilities. |
 | Spatial AR | A real WebXR hit test finds a horizontal surface. Placement follows an XR anchor when available or a position in the session's local reference space. Touch throws use the current XR camera pose. Placement lasts for the active session. |
 
 **iPhone Safari.** Use camera AR with hand tracking or touch. The video element is muted and plays inline. The app checks immersive support at runtime. [WebKit media capture](https://webkit.org/blog/7763/a-closer-look-into-webrtc/) · [WebXR compatibility data](https://github.com/mdn/browser-compat-data/blob/main/api/XRSystem.json)
 
 **Android Chrome.** Camera AR works with permission and supported hardware. Immersive AR additionally requires a compatible ARCore device, Google Play Services for AR, and a browser that grants the requested hit-test feature. Session startup errors return the player to the conventional view. [ARCore WebXR requirements](https://developers.google.com/ar/develop/webxr/requirements)
 
-**Hand tracking.** MediaPipe supplies 21 image landmarks and handedness classification. The debug confidence value is the handedness score. The tracker measures fingertip separation relative to palm size and maps the pinch through the camera crop into the rendered viewport. The engine intersects that screen ray with a camera-relative holding plane. Throw speed is expressed in virtual units. Physical hand depth and real-world launch velocity are approximations. [Hand Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker?tab=Web) · [Web platform requirements](https://developers.google.com/edge/mediapipe/solutions/setup_web)
+**Hand tracking.** MediaPipe supplies 21 image landmarks and handedness classification. The debug confidence value is the handedness score. Inference runs on the visible camera crop. The tracker measures fingertip separation relative to palm size and uses a short confirmation period to reject noisy pinches. The engine intersects that screen ray with a camera-relative holding plane. Throw speed is expressed in virtual units. Physical hand depth and real-world launch velocity are approximations. [Hand Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker?tab=Web) · [Web platform requirements](https://developers.google.com/edge/mediapipe/solutions/setup_web)
 
 Immersive WebXR camera pixels require a separate optional raw-camera capability. The game releases ordinary video capture before entering immersive AR and uses the hand tracker only with ordinary camera video. [WebXR raw camera access specification](https://immersive-web.github.io/raw-camera-access/)
 

@@ -5,6 +5,10 @@ export class SurfacePlacement {
   private hitSource: XRHitTestSource | null = null;
   private anchor: XRAnchor | null = null;
   private pendingPlacement = false;
+  private stableSince: number | null = null;
+  private stablePosition = new THREE.Vector3();
+  private surfacePosition = new THREE.Vector3();
+  private hitMatrix = new THREE.Matrix4();
   private yaw = 0;
   private generation = 0;
   private marker: THREE.Mesh;
@@ -47,6 +51,8 @@ export class SurfacePlacement {
     });
     this.session = session;
     const generation = ++this.generation;
+    this.stage.visible = false;
+    this.stableSince = null;
     const select = () => {
       if (!this.placed) this.requestPlacement();
       else onNativeThrow();
@@ -96,7 +102,7 @@ export class SurfacePlacement {
     if (this.marker.visible && !this.placed) this.pendingPlacement = true;
   }
 
-  update(frame: XRFrame) {
+  update(frame: XRFrame, now: number) {
     const reference = this.renderer.xr.getReferenceSpace();
     if (!reference || !this.hitSource) return;
     if (this.placed) {
@@ -104,34 +110,48 @@ export class SurfacePlacement {
         const pose = frame.getPose(this.anchor.anchorSpace, reference);
         if (pose)
           this.stage.position.setFromMatrixPosition(
-            new THREE.Matrix4().fromArray(pose.transform.matrix),
+            this.hitMatrix.fromArray(pose.transform.matrix),
           );
       }
       return;
     }
+    const viewer = frame.getViewerPose(reference);
+    if (!viewer) {
+      this.stableSince = null;
+      this.marker.visible = false;
+      this.pendingPlacement = false;
+      return;
+    }
+    const camera = viewer.transform.position;
     const results = frame.getHitTestResults(this.hitSource);
-    const matrix = new THREE.Matrix4();
+    const matrix = this.hitMatrix;
     const result = results.find((hit) => {
       const pose = hit.getPose(reference);
       if (!pose) return false;
       matrix.fromArray(pose.transform.matrix);
-      return matrix.elements[5] > 0.9;
+      return matrix.elements[5] > 0.9 && camera.y - matrix.elements[13] > 0.12;
     });
     this.marker.visible = !!result;
     if (!result) {
       this.pendingPlacement = false;
+      this.stableSince = null;
       return;
     }
     this.marker.matrix.copy(matrix);
     this.marker.matrixWorldNeedsUpdate = true;
-    if (!this.pendingPlacement) return;
+    this.surfacePosition.setFromMatrixPosition(matrix);
+    if (
+      this.stableSince === null ||
+      this.stablePosition.distanceToSquared(this.surfacePosition) > 0.0169
+    ) {
+      this.stableSince = now;
+      this.stablePosition.copy(this.surfacePosition);
+    }
+    if (!this.pendingPlacement && now - this.stableSince < 420) return;
     this.pendingPlacement = false;
     this.placed = true;
     this.marker.visible = false;
     this.stage.position.setFromMatrixPosition(matrix);
-    const camera = this.renderer.xr
-      .getCamera()
-      .getWorldPosition(new THREE.Vector3());
     this.yaw = Math.atan2(
       camera.x - this.stage.position.x,
       camera.z - this.stage.position.z,

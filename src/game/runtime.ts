@@ -28,6 +28,7 @@ export interface GameSnapshot {
   xr: boolean;
 }
 type Options = {
+  armed: boolean;
   sound: boolean;
   preview: boolean;
   scale: number;
@@ -120,6 +121,7 @@ export class GameRuntime {
   private lastGlow = 0;
   private audio = new FieldAudio();
   private opts: Options = {
+    armed: false,
     sound: true,
     preview: false,
     scale: 1,
@@ -130,6 +132,13 @@ export class GameRuntime {
   };
   private samples: Sample[] = [];
   private activePointer: number | null = null;
+  private currentFloorShift = new THREE.Vector2();
+  private targetFloorShift = new THREE.Vector2();
+  private readonly floorPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+  private readonly projectionRay = new THREE.Raycaster();
+  private readonly screenPoint = new THREE.Vector2();
+  private readonly inverseStage = new THREE.Matrix4();
+  private readonly gripPoint = new THREE.Vector3();
   private observer: ResizeObserver;
   private last = 0;
   private clock = 0;
@@ -259,7 +268,11 @@ export class GameRuntime {
   }
   private applyPlacement() {
     if (this.surface?.active) return;
-    this.stage.position.set(this.opts.offsetX, this.opts.offsetY, 0);
+    this.stage.position.set(
+      this.opts.offsetX + this.currentFloorShift.x,
+      this.opts.offsetY + this.currentFloorShift.y,
+      0,
+    );
     this.stage.rotation.set(0, 0, 0);
     this.stage.scale.setScalar(this.opts.scale);
     this.stage.updateMatrixWorld(true);
@@ -287,8 +300,39 @@ export class GameRuntime {
   };
   configure(options: Partial<Options>) {
     Object.assign(this.opts, options);
+    if (options.armed === false) this.cancel();
     this.game.force = this.opts.force;
     this.audio.enabled = this.opts.sound;
+    this.applyPlacement();
+  }
+  floorSample() {
+    this.stage.getWorldPosition(this.point).project(this.viewingCamera());
+    return { x: (1 + this.point.x) * 0.5, y: (1 - this.point.y) * 0.5 };
+  }
+  setFloorSample(x: number, y: number) {
+    if (this.surface?.active || !Number.isFinite(x) || !Number.isFinite(y))
+      return;
+    this.projectionRay.setFromCamera(
+      this.screenPoint.set(x * 2 - 1, 1 - y * 2),
+      this.camera,
+    );
+    const hit = this.projectionRay.ray.intersectPlane(
+      this.floorPlane,
+      this.point,
+    );
+    if (!hit) return;
+    this.targetFloorShift.set(
+      hit.x - this.opts.offsetX,
+      hit.y - this.opts.offsetY,
+    );
+    if (this.game.phase === "ready") {
+      this.currentFloorShift.copy(this.targetFloorShift);
+      this.applyPlacement();
+    }
+  }
+  clearFloorSample() {
+    this.currentFloorShift.set(0, 0);
+    this.targetFloorShift.set(0, 0);
     this.applyPlacement();
   }
   select(kind: BallKind) {
@@ -319,13 +363,15 @@ export class GameRuntime {
     const camera = this.viewingCamera();
     camera.getWorldDirection(this.dir);
     this.dir.transformDirection(
-      new THREE.Matrix4().copy(this.stage.matrixWorld).invert(),
+      this.inverseStage.copy(this.stage.matrixWorld).invert(),
     );
     const distance = this.surface?.active ? 1.45 : 2.5 / this.opts.scale;
-    const t = distance / Math.max(0.3, this.dir.dot(ray.direction));
-    const p = ray.at(t, new THREE.Vector3());
-    p.y = Math.max(0.17, p.y);
-    return p;
+    let t = distance / Math.max(0.3, this.dir.dot(ray.direction));
+    // Looking steeply down can intersect the floor before the holding plane.
+    // Slide along the same ray so the ball remains under the visible fingertip.
+    if (ray.direction.y < 0 && ray.origin.y > 0.17)
+      t = Math.min(t, (0.17 - ray.origin.y) / ray.direction.y);
+    return ray.at(t, this.gripPoint);
   }
   private aim(x: number, y: number, vx = 0, vy = -1) {
     const ray = this.localRay(x, y);
@@ -352,6 +398,11 @@ export class GameRuntime {
     return p;
   }
   grab(x: number, y: number, t = performance.now(), angle?: number) {
+    if (this.activePointer !== null) return;
+    this.beginGrip(x, y, t, angle);
+  }
+  private beginGrip(x: number, y: number, t: number, angle?: number) {
+    if (!this.opts.armed) return;
     if (this.game.phase !== "ready") return;
     if (this.surface?.active && !this.surface.placed) return;
     this.audio.unlock();
@@ -362,6 +413,10 @@ export class GameRuntime {
     this.publish();
   }
   move(x: number, y: number, t = performance.now(), angle?: number) {
+    if (this.activePointer !== null) return;
+    this.moveGrip(x, y, t, angle);
+  }
+  private moveGrip(x: number, y: number, t: number, angle?: number) {
     if (this.game.phase !== "held") return;
     this.record({ x, y, t, angle });
     this.game.hold(this.handPoint(x, y));
@@ -374,8 +429,12 @@ export class GameRuntime {
     this.samples = this.samples.filter((s) => p.t - s.t <= 360).slice(-48);
   }
   release(x: number, y: number, t = performance.now(), angle?: number) {
+    if (this.activePointer !== null) return;
+    this.releaseGrip(x, y, t, angle);
+  }
+  private releaseGrip(x: number, y: number, t: number, angle?: number) {
     if (this.game.phase !== "held") return;
-    this.move(x, y, t, angle);
+    this.moveGrip(x, y, t, angle);
     const motion = readGesture(this.samples, this.opts.sensitivity);
     if (!motion) {
       this.cancel();
@@ -397,6 +456,9 @@ export class GameRuntime {
   }
   cancel() {
     if (this.game.phase === "held") this.reset();
+  }
+  cancelHand() {
+    if (this.activePointer === null) this.cancel();
   }
   simulate(style: ThrowStyle = "normal") {
     if (this.game.phase !== "ready" && this.game.phase !== "held") return;
@@ -436,22 +498,22 @@ export class GameRuntime {
       this.surface.requestPlacement();
       return;
     }
-    if (this.game.phase !== "ready") return;
+    if (!this.opts.armed || this.game.phase !== "ready") return;
     e.preventDefault();
     this.host.setPointerCapture(e.pointerId);
     this.activePointer = e.pointerId;
-    this.grab(...this.pointerCoords(e), e.timeStamp);
+    this.beginGrip(...this.pointerCoords(e), e.timeStamp);
   };
   private pointerMove = (e: PointerEvent) => {
     if (this.activePointer !== e.pointerId) return;
     const events = e.getCoalescedEvents?.();
     for (const sample of events?.length ? events : [e])
-      this.move(...this.pointerCoords(sample), sample.timeStamp);
+      this.moveGrip(...this.pointerCoords(sample), sample.timeStamp);
   };
   private pointerUp = (e: PointerEvent) => {
     if (this.activePointer !== e.pointerId) return;
     this.activePointer = null;
-    this.release(...this.pointerCoords(e), e.timeStamp);
+    this.releaseGrip(...this.pointerCoords(e), e.timeStamp);
   };
   private pointerCancel = (e: PointerEvent) => {
     if (this.activePointer !== e.pointerId) return;
@@ -480,11 +542,25 @@ export class GameRuntime {
   };
   private frame = (now: number, frame?: XRFrame) => {
     if (this.disposed || this.lost || document.hidden) return;
-    if (frame) this.surface?.update(frame);
+    if (frame) this.surface?.update(frame, now);
     const raw = this.last ? Math.max(0, (now - this.last) / 1000) : 1 / 60;
     this.last = now;
     const dt = Math.min(0.15, raw);
     this.clock += dt;
+    if (
+      !this.surface?.active &&
+      !this.currentFloorShift.equals(this.targetFloorShift)
+    ) {
+      this.currentFloorShift.lerp(this.targetFloorShift, 1 - Math.exp(-dt * 8));
+      if (
+        this.currentFloorShift.distanceToSquared(this.targetFloorShift) < 1e-8
+      )
+        this.currentFloorShift.copy(this.targetFloorShift);
+      this.applyPlacement();
+      const sample = this.samples.at(-1);
+      if (this.game.phase === "held" && sample)
+        this.game.hold(this.handPoint(sample.x, sample.y));
+    }
     if (raw > 0.001) this.fps += (Math.min(144, 1 / raw) - this.fps) * 0.05;
     const phase = this.game.phase,
       shake = this.game.shake;
@@ -555,10 +631,14 @@ export class GameRuntime {
         : 0,
     );
     this.shadow.visible = this.monster.visible;
-    ball.visible = phase !== "ready" && phase !== "placing";
-    ball.position.set(p.x, p.y, p.z);
-    this.ballShadow.visible = ball.visible;
-    if (ball.visible) {
+    ball.visible = phase === "ready" ? this.opts.armed : phase !== "placing";
+    if (phase === "ready" && this.opts.armed) {
+      ball.position.copy(this.handPoint(0.5, 0.8));
+      ball.quaternion.copy(this.viewingCamera().quaternion);
+      ball.rotateZ(-0.14);
+    } else ball.position.set(p.x, p.y, p.z);
+    this.ballShadow.visible = ball.visible && phase !== "ready";
+    if (this.ballShadow.visible) {
       const altitude = Math.max(0, p.y - 0.16);
       const spread = 0.29 + Math.min(altitude, 3) * 0.12;
       this.ballShadow.position.set(p.x, 0.006, p.z);
@@ -581,7 +661,7 @@ export class GameRuntime {
         Math.sin(rock * Math.PI * 2) * Math.sin(rock * Math.PI) * 0.54,
       );
       ball.position.x += Math.sin(ball.rotation.z) * -0.13;
-    } else
+    } else if (phase !== "ready")
       ball.rotation.set(
         0,
         0,
