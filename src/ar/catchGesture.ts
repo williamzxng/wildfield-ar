@@ -5,7 +5,7 @@ import {
   type Sample,
 } from "../game/encounter";
 import type { HandBallView } from "./handBall";
-import { grip, metricPinchGap } from "./handGrip";
+import { grip, metricPinchGap, palmBallRadius } from "./handGrip";
 import { maxHandGapMs, type HandPose } from "./handMotion";
 import type { HandPoint } from "./riggedHand";
 import { ForwardFlick } from "./forwardFlick";
@@ -21,6 +21,8 @@ export interface CatchTarget {
   x: number;
   y: number;
   radiusPx: number;
+  mask?: HandBallView["mask"];
+  gripProgress?: number;
 }
 export interface CatchWorld {
   targets(width: number, height: number): readonly CatchTarget[];
@@ -78,9 +80,12 @@ function palmSample(
 
 export class CatchGesture {
   private held?: BallKind;
-  private radiusFraction = 0;
+  private groundRadiusFraction = 0;
+  private heldRadiusFraction = 0;
   private nearby?: BallKind;
-  private sawOpen = false;
+  private lastOpenAt = -Infinity;
+  private pinchedApproachAt = -Infinity;
+  private closing?: Sample;
   private missing = 0;
   private pinchGap = 0;
   private pinchDepth?: number;
@@ -138,14 +143,30 @@ export class CatchGesture {
     const sample = palmSample(pose.image, time, width, height);
     if (
       !carrying &&
+      [0, 4, 5, 8, 9, 17].some((i) => {
+        const { x, y } = pose.image[i];
+        return !(x >= 0 && x <= 1 && y >= 0 && y <= 1);
+      })
+    ) {
+      this.clearMagnet();
+      this.pinchedApproachAt = -Infinity;
+      return false;
+    }
+    if (
+      !carrying &&
       !this.approach(measured, sample, depth, extension, width, height)
     )
       return previous !== this.held;
+    const short = Math.min(width, height);
+    this.heldRadiusFraction = Math.max(
+      this.groundRadiusFraction,
+      palmBallRadius(pose.image, width, height, pose.world) / short,
+    );
     this.anchor = palmHold(
       pose.image,
       width,
       height,
-      this.radiusFraction * Math.min(width, height),
+      this.heldRadiusFraction * short,
       this.hand,
       pose.world,
     );
@@ -209,11 +230,15 @@ export class CatchGesture {
     }
     if (!best) {
       this.clearMagnet();
+      if (measured.gap <= 0.42 && (depth === undefined || depth <= 0.5))
+        this.pinchedApproachAt = palm.t;
+      else this.pinchedApproachAt = -Infinity;
       return false;
     }
     if (this.nearby !== best.kind) {
       this.votes = 0;
-      this.sawOpen = false;
+      this.lastOpenAt = -Infinity;
+      this.closing = undefined;
     }
     this.nearby = best.kind;
     const strength = clamp(
@@ -222,26 +247,41 @@ export class CatchGesture {
       1,
     );
     this.world.magnet?.(best.kind, contactX, contactY, strength);
-    const scoop = this.sawOpen && extension !== undefined && extension <= 0.36;
-    const closed =
-      scoop || (measured.gap <= 0.5 && (depth === undefined || depth <= 0.7));
-    if (!closed) {
-      this.votes = 0;
+    const wasOpen = palm.t - this.lastOpenAt <= 1000;
+    const scoop = wasOpen && extension !== undefined && extension <= 0.36;
+    const tight =
+      measured.gap <= 0.23 && (depth === undefined || depth <= 0.38);
+    const relaxed =
+      measured.gap <= 0.46 && (depth === undefined || depth <= 0.56);
+    const approached = palm.t - this.pinchedApproachAt <= 1000;
+    if (!scoop && !tight && !(relaxed && (wasOpen || approached))) {
+      this.closing = undefined;
       if (
         (extension === undefined || extension >= 0.62) &&
-        (measured.gap >= 0.6 || (depth !== undefined && depth > 0.74))
+        (measured.gap >= 0.64 || (depth !== undefined && depth > 0.74))
       )
-        this.sawOpen = true;
+        this.lastOpenAt = palm.t;
       return false;
     }
-    // An already-pinched approach takes two nearby observations. An observed
-    // open-to-closed transition while hovering can attach at once.
-    if (++this.votes < 2 && !this.sawOpen) return false;
+    // A stable local closing confirms a grab. A loose hand crossing the
+    // target is only a reach. An already-pinched approach can pause to pick up.
+    const tolerance = clamp(measured.palm * 0.23, 8, short * 0.055);
+    if (
+      !this.closing ||
+      Math.hypot(
+        (palm.x - this.closing.x) * width,
+        (palm.y - this.closing.y) * height,
+      ) > tolerance
+    )
+      this.closing = palm;
+    const dwell = wasOpen ? 32 : tight ? 55 : 150;
+    if (palm.t - this.closing.t < dwell) return false;
     const radius = best.radiusPx / short;
     if (this.world.grab(best.kind, measured.x, measured.y, radius) === false)
       return false;
     this.held = best.kind;
-    this.radiusFraction = radius;
+    this.groundRadiusFraction = radius;
+    this.pinchedApproachAt = -Infinity;
     this.pinchGap = measured.gap;
     this.pinchDepth = depth;
     this.clearMagnet();
@@ -394,7 +434,7 @@ export class CatchGesture {
     )
       return;
     const { x, y, motion: release } = this.opening;
-    this.world.release(x, y, release, this.radiusFraction);
+    this.world.release(x, y, release, this.heldRadiusFraction);
     this.held = this.anchor = this.opening = this.recent = undefined;
     this.history = [];
     this.votes = 0;
@@ -409,25 +449,32 @@ export class CatchGesture {
     handedness = this.hand,
   ): HandBallView | undefined {
     if (!this.held || !this.anchor || width <= 0 || height <= 0) return;
+    const short = Math.min(width, height);
+    const radius =
+      image?.length === 21
+        ? Math.max(
+            this.groundRadiusFraction * short,
+            palmBallRadius(image, width, height, world),
+          )
+        : this.heldRadiusFraction * short;
     const shown =
       image?.length === 21
-        ? palmHold(
-            image,
-            width,
-            height,
-            this.radiusFraction * Math.min(width, height),
-            handedness,
-            world,
-          )
+        ? palmHold(image, width, height, radius, handedness, world)
         : this.anchor;
-    this.world.move(shown.x, shown.y, this.radiusFraction, shown.rotation);
+    this.world.move(shown.x, shown.y, radius / short, shown.rotation);
     const visible = this.world.view?.(width, height);
+    const radiusPx = visible?.radiusPx ?? radius;
+    let depth = shown.depth;
+    if (image?.length === 21 && Math.abs(radiusPx - radius) > 0.5)
+      depth = palmHold(image, width, height, radiusPx, handedness, world).depth;
+    // While it travels from the floor to the hand, the ball starts behind the palm.
+    depth -= (1 - (visible?.gripProgress ?? 1)) * radius * 3;
     return {
       x: visible?.x ?? shown.x,
       y: visible?.y ?? shown.y,
-      depth: shown.depth,
-      radiusPx:
-        visible?.radiusPx ?? this.radiusFraction * Math.min(width, height),
+      depth,
+      radiusPx,
+      mask: visible?.mask,
       held: true,
       kind: this.held,
     };
@@ -436,7 +483,8 @@ export class CatchGesture {
   private clearMagnet() {
     if (this.nearby) this.world.magnet?.(null, 0, 0, 0);
     this.nearby = undefined;
-    this.sawOpen = false;
+    this.closing = undefined;
+    this.lastOpenAt = -Infinity;
     this.votes = 0;
   }
 
@@ -464,6 +512,7 @@ export class CatchGesture {
         undefined;
     this.history = [];
     this.lastCapture = -Infinity;
+    this.pinchedApproachAt = -Infinity;
     this.missing = 0;
     this.forward.reset();
   }

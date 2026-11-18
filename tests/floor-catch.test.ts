@@ -97,7 +97,7 @@ test("one Poké Ball stays registered as the camera moves", (t) => {
   assert.deepEqual(field.targets(width, height)[0], shifted);
 });
 
-test("magnet, carry and launch share one mesh and radius, with a grounded shadow", (t) => {
+test("the ball waits on the floor, fills the palm at hand depth, and launches at unchanged physical size", (t) => {
   const { field, cam, update } = setup(t);
   const mesh = field.root.getObjectByName("standard capsule")!;
   const shadow = field.root.getObjectByName(
@@ -112,7 +112,12 @@ test("magnet, carry and launch share one mesh and radius, with a grounded shadow
     y = target.y - 0.11;
   field.magnet("standard", x, y, 0.85);
   for (let i = 0; i < 12; i++) update();
-  assert.ok(ring.visible && mesh.position.distanceTo(home) > 0.1);
+  assert.ok(ring.visible);
+  assert.deepEqual(
+    mesh.position,
+    home,
+    "hand proximity alone cannot move the sphere",
+  );
   const fingertipFloor = field.root.getObjectByName("Fingertip floor guide")!;
   const contact = fingertipFloor
     .getWorldPosition(new THREE.Vector3())
@@ -129,9 +134,8 @@ test("magnet, carry and launch share one mesh and radius, with a grounded shadow
   assert.deepEqual(
     field.targets(width, height)[0],
     target,
-    "attraction must not make its own target drift",
+    "the reach cue must not make its own target drift",
   );
-  const attracted = mesh.position.clone();
   const point = new THREE.Vector3();
   const projectedRadius = () => {
     const depth = -point
@@ -151,11 +155,16 @@ test("magnet, carry and launch share one mesh and radius, with a grounded shadow
   assert.ok(field.grab("standard", x, y));
   assert.deepEqual(
     mesh.position,
-    attracted,
-    "first held frame stays at the actual magnetized location",
+    home,
+    "first held frame stays at the floor position",
   );
   assert.ok(!ring.visible && mesh.visible);
   field.move(0.63, 0.44, 0.15);
+  update();
+  assert.ok(
+    projectedRadius() > radiusAtPickup && projectedRadius() < 0.15 * width,
+    "handoff approaches the palm continuously",
+  );
   for (let i = 0; i < 12; i++) update();
   const grip = field.view(width, height)!;
   assert.ok(
@@ -163,8 +172,9 @@ test("magnet, carry and launch share one mesh and radius, with a grounded shadow
       Math.abs(grip.y - 0.44) * height < grip.radiusPx / 2,
   );
   assert.ok(
-    Math.abs(grip.radiusPx - radiusAtPickup) < 0.001,
-    "perspective size carries across pickup",
+    Math.abs(grip.radiusPx - 0.15 * width) < 0.001 &&
+      Math.abs(projectedRadius() - grip.radiusPx) < 0.001,
+    "the displayed mesh reaches the radius of the palm socket",
   );
   assert.ok(
     mesh.position.y > home.y &&
@@ -180,10 +190,79 @@ test("magnet, carry and launch share one mesh and radius, with a grounded shadow
     "flight starts at the visible center and not an inferred replacement",
   );
   assert.deepEqual(mesh.scale, scale);
-  assert.ok(Math.abs(projectedRadius() - radiusAtPickup) < 0.001);
+  assert.ok(Math.abs(projectedRadius() - grip.radiusPx) < 0.001);
   update();
   assert.ok(mesh.position.distanceTo(release) > 0.001);
   assert.deepEqual(mesh.scale, scale);
+});
+
+test("following a low palm changes physical depth with hand size and keeps the captured floor radius as a minimum", (t) => {
+  const { field, cam, update, phases } = setup(t);
+  const [ground] = field.targets(width, height);
+  const ball = field.root.getObjectByName("standard capsule")!;
+  const physicalScale = ball.scale.clone();
+  const position = () =>
+    ball
+      .getWorldPosition(new THREE.Vector3())
+      .applyMatrix4(cam.matrixWorldInverse);
+  field.grab(ground.kind, ground.x, ground.y, 0.12);
+  field.move(0.66, 0.88, 0.12);
+  for (let i = 0; i < 12; i++) update();
+  const far = position();
+  field.move(0.66, 0.88, 0.19);
+  const near = position();
+  assert.ok(near.z > far.z && Math.abs(near.z * 0.19 - far.z * 0.12) < 1e-5);
+  let view = field.view(width, height)!;
+  assert.ok(Math.abs(view.x - 0.66) < 1e-5 && Math.abs(view.y - 0.88) < 1e-5);
+  assert.ok(Math.abs(view.radiusPx - 0.19 * width) < 1e-4);
+  field.move(0.66, 0.88, 0.01);
+  view = field.view(width, height)!;
+  assert.ok(Math.abs(view.radiusPx - ground.radiusPx) < 1e-4);
+  field.move(0.66, 0.88, 0.14);
+  const origin = position();
+  field.release(0.66, 0.88, { ...flick, vx: 0, vy: 0, forward: true });
+  assert.ok(origin.distanceTo(position()) < 1e-7);
+  assert.deepEqual(physicalScale, ball.scale);
+  for (let i = 0; i < 150 && !phases.includes("impact"); i++) update();
+  assert.ok(
+    phases.includes("impact"),
+    "launch from the foreground still reaches Mossprout",
+  );
+});
+
+test("the large off-axis occluder matches perspective rays tangent to the physical shell", (t) => {
+  const { field, cam, update } = setup(t);
+  // A phone calibration can place the optical axis away from viewport center.
+  cam.projectionMatrix.elements[8] = 0.12;
+  cam.projectionMatrix.elements[9] = -0.07;
+  cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+  update();
+  const [ground] = field.targets(width, height);
+  const ball = field.root.getObjectByName("standard capsule")!;
+  field.grab(ground.kind, ground.x, ground.y);
+  field.move(0.82, 0.79, 0.18);
+  for (let i = 0; i < 10; i++) update();
+  const view = field.view(width, height)!;
+  const mask = view.mask!;
+  const center = ball.getWorldPosition(new THREE.Vector3());
+  const radius = ball.getWorldScale(new THREE.Vector3()).x * 0.3;
+  assert.ok(mask.majorPx > mask.minorPx && mask.x > view.x && mask.y > view.y);
+  for (let i = 0; i < 24; i++) {
+    const theta = (i * Math.PI) / 12;
+    const a = Math.cos(theta) * mask.majorPx,
+      b = Math.sin(theta) * mask.minorPx;
+    const u =
+      mask.x + (a * Math.cos(mask.angle) - b * Math.sin(mask.angle)) / width;
+    const v =
+      mask.y - (a * Math.sin(mask.angle) + b * Math.cos(mask.angle)) / height;
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(2 * u - 1, 1 - 2 * v), cam);
+    assert.ok(Math.abs(ray.ray.distanceToPoint(center) - radius) < 1e-6);
+  }
+  // A hand can leave the frame with half of the shell still on screen.
+  field.move(1.03, 0.7, 0.18);
+  const edge = field.view(width, height)!;
+  assert.ok(edge.x > 1 && (edge.mask!.x - 1) * width < edge.mask!.majorPx);
 });
 
 test("a palm-locked shell follows wrist and camera rotations and launches from its displayed orientation", (t) => {

@@ -191,6 +191,95 @@ test("thumb pads keep their roll as a pinch turns across the palm", () => {
   }
 });
 
+test("an edge-on curled index retains thickness through its middle joint", () => {
+  const { rig, joints } = fixture();
+  try {
+    const center = joints[6];
+    const forward = joints[7].clone().sub(center).normalize();
+    const positions = rig.mesh.geometry.getAttribute("position");
+    let front = -1,
+      back = -1,
+      high = -Infinity,
+      low = Infinity;
+    for (let i = 0; i < positions.count; i++) {
+      const v = new Vector3().fromBufferAttribute(positions, i).sub(center);
+      if (
+        Math.abs(v.dot(forward)) > 0.0003 ||
+        v.length() < 0.007 ||
+        v.length() > 0.012
+      )
+        continue;
+      if (v.z > high) {
+        high = v.z;
+        front = i;
+      }
+      if (v.z < low) {
+        low = v.z;
+        back = i;
+      }
+    }
+    assert.ok(front >= 0 && back >= 0);
+    const thickness = () =>
+      rig.mesh
+        .getVertexPosition(front, new Vector3())
+        .distanceTo(rig.mesh.getVertexPosition(back, new Vector3()));
+    const bind = thickness();
+    for (const flexion of [1, 1.65, 2.1]) {
+      const rotation = new Matrix4().makeRotationX(flexion);
+      const roll = new Matrix4().makeRotationY(1.48);
+      const bent = joints.map((p, i) =>
+        (i === 7 || i === 8
+          ? p.clone().sub(center).applyMatrix4(rotation).add(center)
+          : p.clone()
+        ).applyMatrix4(roll),
+      );
+      const { image, world } = project(bent);
+      rig.pose(image, world, 390, 844, "Left", true);
+      rig.mesh.updateMatrixWorld(true);
+      assert.ok(thickness() / (bind * 1600) > 0.95);
+    }
+  } finally {
+    rig.dispose();
+  }
+});
+
+test("a finger that curls through a held sphere retains its bone lengths and slides around the shell", () => {
+  const { rig, joints } = fixture();
+  try {
+    const { image, world } = project(joints);
+    const at = (i: number) =>
+      rig.mesh.skeleton.bones[i].getWorldPosition(new Vector3());
+    rig.pose(image, world, 390, 844, "Left", true);
+    rig.mesh.updateMatrixWorld(true);
+    const rest = joints.map((_, i) => at(i));
+    const center = rest[6]
+      .clone()
+      .lerp(rest[7], 0.7)
+      .add(new Vector3(0, 0, 12));
+    const radiusPx = 24;
+    const held = {
+      held: true,
+      x: 0.5 + center.x / 390,
+      y: 0.5 - center.y / 844,
+      depth: center.z,
+      radiusPx,
+    };
+    rig.pose(image, world, 390, 844, "Left", true, held);
+    rig.mesh.updateMatrixWorld(true);
+    for (const i of [6, 7, 8]) {
+      close(at(i).distanceTo(at(i - 1)), rest[i].distanceTo(rest[i - 1]));
+      assert.ok(at(i).distanceTo(center) >= radiusPx - 0.001);
+    }
+    assert.ok(at(7).distanceTo(rest[7]) > 6);
+    for (const i of [0, 5, 16, 20]) close(at(i).distanceTo(rest[i]), 0);
+    rig.pose(image, world, 390, 844, "Left", true);
+    rig.mesh.updateMatrixWorld(true);
+    close(at(7).distanceTo(rest[7]), 0);
+  } finally {
+    rig.dispose();
+  }
+});
+
 test("a mirrored camera pose reflects the entire skin through a wrist roll", () => {
   const { rig, joints } = fixture();
   try {

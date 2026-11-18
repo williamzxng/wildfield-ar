@@ -6,7 +6,12 @@ import { palmHold } from "../src/ar/palmHold";
 const width = 390,
   height = 844,
   radius = 24;
-function socket(points: Vector3[], hand: string, metric = true) {
+function socket(
+  points: Vector3[],
+  hand: string,
+  metric = true,
+  shellRadius = radius,
+) {
   const world = points.map((p) => ({
     x: p.x / 1200,
     y: -p.y / 1200,
@@ -21,7 +26,7 @@ function socket(points: Vector3[], hand: string, metric = true) {
     image,
     width,
     height,
-    radius,
+    shellRadius,
     hand,
     metric ? world : undefined,
   );
@@ -49,15 +54,39 @@ test("the sphere sits in the palm hollow and stays there as the pinching fingert
   const points = hand();
   const center = seat(points, "Left");
   assert.ok(Math.abs(center.x) < 4 && center.y > 45 && center.y < 57);
-  assert.ok(center.z - radius < 16 && center.z > radius);
+  assert.ok(center.z - radius > 15 && center.z - radius < 19);
   assert.ok(
-    points[4].z > center.z + radius,
+    points[4].z + 2 > center.z + radius,
     "curled fingers can cover the front of the sphere",
   );
   assert.ok(center.distanceTo(points[4]) > radius * 2);
   points[4].set(-75, 80, 16);
   points[8].set(-46, 184, -3);
   assert.ok(center.distanceTo(seat(points, "Left")) < 1e-8);
+});
+
+test("a palm-filling ball contacts the same palm pad as a small ball during wrist roll", () => {
+  const points = hand();
+  for (const angle of [0, 1.53, Math.PI]) {
+    const rotated = points.map((p) =>
+      p.clone().applyMatrix4(new Matrix4().makeRotationY(angle)),
+    );
+    const normal = new Vector3(0, 0, 1).applyMatrix4(
+      new Matrix4().makeRotationY(angle),
+    );
+    const innerFace = (r: number) => {
+      const s = socket(rotated, "Left", true, r);
+      return new Vector3(
+        (s.x - 0.5) * width,
+        (0.7 - s.y) * height,
+        s.depth,
+      ).addScaledVector(normal, -r);
+    };
+    assert.ok(
+      innerFace(48).distanceTo(innerFace(22)) < 2,
+      "a larger ball must not sink farther into the palm",
+    );
+  }
 });
 
 test("both palms turn the button with their wrist as fingertips wrap, even when viewed edge-on", () => {

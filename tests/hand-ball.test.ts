@@ -99,17 +99,17 @@ test("practice allows an already-pinched approach and rejects a distant pinch or
   const start = ball.present(undefined, w, h);
   const pinch = pose(start.x, start.y, 0.15, w, h);
   const far = pose(0.04, 0.13, 0.12, w, h);
-  ball.observe(far, w, h);
-  ball.observe(far, w, h);
+  ball.observe(far, w, h, 0);
+  ball.observe(far, w, h, 70);
   assert.equal(ball.holding, false);
-  ball.observe(pinch, w, h);
-  ball.observe(pinch, w, h);
+  ball.observe(pinch, w, h, 150);
+  ball.observe(pinch, w, h, 220);
   assert.ok(ball.holding);
   ball.lose();
   const world = pinch.image.map((p) => ({ x: p.x * 0.4, y: p.y * 0.8, z: 0 }));
   world[4].z = 0.09;
-  ball.observe({ ...pinch, world }, w, h);
-  ball.observe({ ...pinch, world }, w, h);
+  ball.observe({ ...pinch, world }, w, h, 300);
+  ball.observe({ ...pinch, world }, w, h, 380);
   assert.equal(ball.present(pinch.image, w, h).held, false);
 });
 
@@ -119,8 +119,8 @@ test("leaving the camera or switching hands releases without losing the target o
     h = 844;
   const start = ball.present(undefined, w, h);
   const pinch = pose(start.x, start.y, 0.1, w, h);
-  ball.observe(pinch, w, h);
-  ball.observe(pinch, w, h);
+  ball.observe(pinch, w, h, 0);
+  ball.observe(pinch, w, h, 70);
   const edge = pose(1.12, -0.12, 0.12, w, h);
   assert.ok(ball.present(edge.image, w, h).held);
   ball.lose();
@@ -128,11 +128,14 @@ test("leaving the camera or switching hands releases without losing the target o
   assert.equal(parked.held, false);
   assert.ok(parked.x * w <= w - parked.radiusPx);
   assert.ok(parked.y * h >= parked.radiusPx);
-  const regrab = pose(parked.x, parked.y, 0.12, w, h);
-  ball.observe(regrab, w, h);
-  ball.observe(regrab, w, h);
+  const regrab = pose(parked.x - 0.03, parked.y, 0.12, w, h);
+  ball.observe(regrab, w, h, 150);
+  ball.observe(regrab, w, h, 220);
   assert.ok(ball.present(regrab.image, w, h).held);
-  assert.equal(ball.observe({ ...regrab, handedness: "Left" }, w, h), true);
+  assert.equal(
+    ball.observe({ ...regrab, handedness: "Left" }, w, h, 300),
+    true,
+  );
   assert.equal(ball.present(regrab.image, w, h).held, false);
   const rotated = ball.present(undefined, h, w);
   assert.ok(rotated.x * h <= h - rotated.radiusPx);

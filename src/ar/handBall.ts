@@ -9,6 +9,13 @@ export interface HandBallView {
   x: number;
   y: number;
   radiusPx: number;
+  mask?: {
+    x: number;
+    y: number;
+    majorPx: number;
+    minorPx: number;
+    angle: number;
+  };
   held: boolean;
   kind?: BallKind;
   /** Glove-space depth in CSS pixels, positive toward the camera. */
@@ -21,6 +28,7 @@ export interface HandBallView {
 export class HandBall {
   private x = 0.5;
   private y = 0.61;
+  private parkedRadiusFraction?: number;
   private readonly rotation = new Quaternion().setFromEuler(
     new Euler(0.08, -0.18, -0.12),
   );
@@ -33,9 +41,10 @@ export class HandBall {
       this.gripOffset = undefined;
       return true;
     },
-    move: (x, y, _radius, palm) => {
+    move: (x, y, radiusFraction, palm) => {
       this.x = x;
       this.y = y;
+      this.parkedRadiusFraction = radiusFraction;
       if (palm)
         this.gripOffset = followPalm(this.rotation, palm, this.gripOffset);
     },
@@ -72,7 +81,11 @@ export class HandBall {
   private parked(width: number, height: number): HandBallView {
     const short = Math.min(width, height);
     const radiusPx =
-      short > 0 ? Math.min(short / 4, clamp(short * 0.07, 18, 54)) : 0;
+      short <= 0
+        ? 0
+        : this.parkedRadiusFraction !== undefined
+          ? this.parkedRadiusFraction * short
+          : Math.min(short / 4, clamp(short * 0.07, 18, 54));
     if (radiusPx) {
       const margin = radiusPx * 1.18;
       this.x = clamp(this.x, margin / width, 1 - margin / width);

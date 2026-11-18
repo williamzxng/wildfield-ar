@@ -84,43 +84,114 @@ test("choose the nearest projected ground ball and stay latched through a gentle
   assert.ok(g.present(undefined, w, h)?.held);
 });
 
-test("a nearby open hand attracts the sphere and a relaxed pinch picks it up from several radii away", () => {
+test("a nearby open hand previews the target and a confirmed relaxed pinch picks it up from several radii away", () => {
   const { g, at, hints, grabbed } = fixture();
   at(0, 0.5, 0.619, 0.83); // 81 CSS px from the projected ground ball
   assert.ok(hints.some((s) => s > 0));
   assert.deepEqual(grabbed, []);
-  assert.equal(at(100, 0.5, 0.62, 0.4), true);
+  assert.equal(at(100, 0.5, 0.62, 0.4), false);
+  assert.equal(at(150, 0.5, 0.62, 0.4), true);
   assert.equal(g.present(hand(0.5, 0.62, 0.4).image, w, h)?.kind, "advanced");
 });
 
 test("an already-pinched approach works after a brief dropout; an open reach alone never grabs", () => {
   const { g, at, grabbed } = fixture();
-  at(0, 0.03, 0.14, 0.13);
-  at(70, 0.04, 0.14, 0.13);
+  at(0, 0.13, 0.14, 0.13);
+  at(70, 0.14, 0.14, 0.13);
   at(140, 0.5, 0.64, 0.25);
   assert.deepEqual(grabbed, []);
   g.miss();
-  assert.equal(at(280, 0.5, 0.65, 0.27), true);
+  assert.equal(at(320, 0.5, 0.65, 0.27), true);
   g.lose();
   at(400, 0.5, 0.65, 0.95);
   at(500, 0.5, 0.68, 0.84);
   assert.equal(grabbed.length, 1);
 });
 
-test("holding, bringing the palm closer, and releasing all retain the selected ball's apparent radius", () => {
+test("a carried ball fills the palm, grows with a closer hand, and never shrinks below its floor footprint", () => {
   const { g, grab, at, sizes } = fixture();
   grab();
   const a = g.present(hand(0.5, 0.7, 0.1).image, w, h)!;
-  assert.equal(a.radiusPx, 12);
+  assert.ok(a.radiusPx >= 0.4 * 90 && a.radiusPx <= 0.5 * 90);
   const near = hand(0.54, 0.69, 0.13);
   near.image[0].y += 0.11;
   const b = g.present(near.image, w, h)!;
-  assert.equal(b.radiusPx, 12);
+  assert.ok(b.radiusPx > a.radiusPx * 1.6);
+  assert.equal(g.present(pushingHand(0.2, 0.15).image, w, h)?.radiusPx, 12);
   at(160, 0.54, 0.69, 0.15);
   at(300, 0.54, 0.69, 0.9);
   at(400, 0.54, 0.69, 0.9);
   assert.ok(sizes.length > 1);
-  assert.ok(sizes.every((s) => s === 12 / 400));
+  assert.ok(sizes.every((s) => s >= 12 / 400));
+});
+
+test("a relaxed, passing, or clipped hand cannot acquire the ball just by entering the camera", () => {
+  const { g, at, grabbed } = fixture();
+  for (let i = 0; i < 12; i++) at(50 * i, 0.5, 0.72, 0.42);
+  assert.ok(
+    !g.holding,
+    "a neutral thumb-index spacing is not a confirmed pinch",
+  );
+  at(700, 0.2, 0.4, 0.17);
+  for (let i = 0; i < 5; i++) at(760 + i * 45, 0.26 + i * 0.09, 0.72, 0.15);
+  assert.ok(!g.holding, "a pinched flyby never settles over one target");
+  const clipped = hand(0.5, 0.72, 0.14);
+  clipped.image[0].y = 1.08;
+  for (let i = 0; i < 5; i++) g.observe(clipped, w, h, 1020 + i * 50);
+  assert.equal(grabbed.length, 0);
+  at(1400, 0.5, 0.72, 0.83);
+  at(1470, 0.5, 0.72, 0.38);
+  at(1520, 0.5, 0.72, 0.85);
+  assert.ok(!g.holding, "a one-frame pinch measurement cannot commit a grab");
+  at(1600, 0.5, 0.72, 0.38);
+  assert.ok(at(1680, 0.5, 0.72, 0.37));
+});
+
+test("camera roll and wrist foreshortening keep the held sphere at palm scale", () => {
+  const { g, grab } = fixture();
+  grab();
+  const pose = articulated(false, 0.12);
+  const base = g.present(pose.image, w, h, pose.world)!.radiusPx;
+  const radians = 1.47;
+  const rotate = (x: number, z: number) => [
+    x * Math.cos(radians) + z * Math.sin(radians),
+    z * Math.cos(radians) - x * Math.sin(radians),
+  ];
+  const world = pose.world.map((p) => {
+    const [x, z] = rotate(p.x, p.z);
+    return { ...p, x, z };
+  });
+  const image = pose.image.map((p) => {
+    const [x, z] = rotate((p.x - 0.5) * w, p.z * w);
+    return { ...p, x: 0.5 + x / w, z: z / w };
+  });
+  assert.ok(Math.abs(g.present(image, w, h, world)!.radiusPx - base) < 0.1);
+});
+
+test("the glove uses the floor sphere silhouette and stays in front while it approaches the grip", () => {
+  const pose = hand(0.5, 0.72, 0.12);
+  const floor = { kind: "standard" as const, x: 0.5, y: 0.72, radiusPx: 18 };
+  const mask = { x: 0.49, y: 0.73, majorPx: 20, minorPx: 18, angle: 0.03 };
+  let progress = 0,
+    radiusPx = 18;
+  const g = new CatchGesture({
+    targets: () => [floor],
+    grab: () => true,
+    move() {},
+    release() {},
+    cancel() {},
+    view: () => ({ ...floor, radiusPx, mask, gripProgress: progress }),
+  });
+  g.observe(pose, w, h, 0);
+  g.observe(pose, w, h, 70);
+  const starting = g.present(pose.image, w, h)!;
+  assert.equal(starting.radiusPx, 18);
+  assert.equal(starting.mask, mask);
+  progress = 1;
+  radiusPx = 40;
+  const arrived = g.present(pose.image, w, h)!;
+  assert.equal(arrived.radiusPx, 40);
+  assert.ok(arrived.depth! > starting.depth! + 65);
 });
 
 test("a short light flick survives one missed frame and one partially open reading without a second open pose", () => {
@@ -264,6 +335,8 @@ test("an open palm can scoop the ball by curling the fingers without touching th
   g.observe(articulated(false, 0.94), w, h, 0);
   assert.equal(grabbed.length, 0);
   g.observe(articulated(true, 0.9), w, h, 100);
+  assert.equal(grabbed.length, 0);
+  g.observe(articulated(true, 0.9), w, h, 150);
   assert.equal(grabbed.length, 1);
   assert.ok(g.holding);
 });
@@ -321,6 +394,7 @@ test("stationary finger opening latches indefinitely; only a new opening edge ca
     g.observe(articulated(closed, 0.92, scale), w, h, t);
   see(0, false);
   see(75, true);
+  see(115, true);
   see(150, false);
   see(260, false);
   see(550, false);

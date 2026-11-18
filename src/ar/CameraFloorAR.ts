@@ -224,6 +224,7 @@ export class CameraFloorAR implements FloorSession {
           // GlTextureRenderer ran first. The canvas contains the same upright
           // camera crop the user sees, before our model and reticle are drawn.
           const now = performance.now();
+          if (this.status === "placed") this.hands?.presentSceneFrame(now);
           if (this.status === "placed" && this.hands?.wantsFrame(now))
             this.hands.submit(this.canvas, now);
           if (!(this.encounter?.root.visible || this.reticle?.visible)) return;

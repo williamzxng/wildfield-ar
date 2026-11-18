@@ -76,9 +76,11 @@ export function palmHold(
     normal.lengthSq() > 0.0025 * across.lengthSq() * along.lengthSq();
   normal.normalize();
   if (handedness === "Right") normal.negate();
-  // The palm pad rises above the joint plane. Seat the sphere slightly
-  // into that pad so curled fingers can wrap around its front and sides.
-  const lift = 0.16 * along.length() + 0.72 * radius;
+  // Keep the shell tangent to the central palm pad. Contact compresses a
+  // small amount of skin; it should not bury a larger ball deeper in the hand.
+  const padDepth = 0.2 * along.length();
+  const lift =
+    padDepth + radius - Math.min(0.04 * along.length(), 0.12 * radius);
   const rotation = stablePlane
     ? new Quaternion().setFromRotationMatrix(
         basis.makeBasis(

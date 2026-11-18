@@ -87,6 +87,7 @@ export class NativeHandCamera {
 
   update(now: number, frame: XRFrame, viewer: XRReferenceSpace) {
     if (this.closed || frame.session.visibilityState !== "visible") return;
+    this.hands.presentSceneFrame(now);
     try {
       const view = frame.getViewerPose(viewer)?.views[0] as
         | (XRView & { camera?: CameraImage })

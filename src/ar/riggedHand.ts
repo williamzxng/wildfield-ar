@@ -52,6 +52,10 @@ const parentOf = bindPoints.map((_, i) =>
 // Four additional skin controls carry the palm to the knuckle positions
 // without folding the whole palm when the proximal phalanges curl.
 parentOf.push(0, 0, 0, 0);
+// A cross-section at a bent hinge should turn as a whole. Blending two
+// independently rotated skin matrices flattens that ring in a tight grasp.
+const firstBend = parentOf.length;
+for (const { base } of digits) parentOf.push(base + 1, base + 2);
 const span = bindPoints[5].distanceTo(bindPoints[17]);
 const palmLength = bindPoints[0].distanceTo(bindPoints[9]);
 const xAxis = new THREE.Vector3();
@@ -67,6 +71,9 @@ const palmX = new THREE.Vector3();
 const palmY = new THREE.Vector3();
 const parentY = new THREE.Vector3();
 const turn = new THREE.Quaternion();
+const bendRotation = new THREE.Quaternion(),
+  segmentRotation = new THREE.Quaternion();
+const segmentBasis = new THREE.Matrix4();
 
 function basis(
   matrix: THREE.Matrix4,
@@ -114,7 +121,7 @@ function jointFrames(points: THREE.Vector3[], frames: THREE.Matrix4[]) {
   knuckles.forEach((joint, i) =>
     frames[21 + i].copy(frames[0]).setPosition(points[joint]),
   );
-  for (const { base } of digits) {
+  for (const [digit, { base }] of digits.entries()) {
     xAxis.copy(palmX);
     parentY.copy(palmY);
     for (let j = 0; j < 4; j++) {
@@ -141,11 +148,107 @@ function jointFrames(points: THREE.Vector3[], frames: THREE.Matrix4[]) {
         .setPosition(points[i]);
       parentY.copy(yAxis);
     }
+    for (let hinge = 0; hinge < 2; hinge++) {
+      const joint = base + hinge + 1;
+      bendRotation.setFromRotationMatrix(
+        segmentBasis.extractRotation(frames[joint - 1]),
+      );
+      segmentRotation.setFromRotationMatrix(
+        segmentBasis.extractRotation(frames[joint]),
+      );
+      bendRotation.slerp(segmentRotation, 0.5);
+      frames[firstBend + digit * 2 + hinge].compose(
+        points[joint],
+        bendRotation,
+        scale.setScalar(thickness),
+      );
+    }
   }
 }
 
 const bindFrames = parentOf.map(() => new THREE.Matrix4());
 jointFrames(bindPoints, bindFrames);
+
+const ballCenter = new THREE.Vector3(),
+  measuredParent = new THREE.Vector3();
+const segmentDirection = new THREE.Vector3(),
+  inward = new THREE.Vector3(),
+  tangent = new THREE.Vector3();
+
+/** Retarget only finger skin that would pass through a held ball. Preserve
+ * the measured phalanx lengths and let a finger grazing the shell slide
+ * around it. The recognizer still sees the actual camera landmarks. */
+function wrapFingers(points: THREE.Vector3[], ballRadius: number) {
+  const handScale = points[0].distanceTo(points[9]) / palmLength;
+  for (const { base, radius } of digits) {
+    measuredParent.copy(points[base]);
+    for (let i = base + 1; i <= base + 3; i++) {
+      const parent = points[i - 1],
+        child = points[i];
+      segmentDirection.subVectors(child, measuredParent);
+      const length = segmentDirection.length();
+      measuredParent.copy(child);
+      if (length < 0.01) continue;
+      segmentDirection.multiplyScalar(1 / length);
+      inward.subVectors(ballCenter, parent);
+      const distance = inward.length();
+      if (distance < 0.01) continue;
+      inward.multiplyScalar(1 / distance);
+      const alignment = segmentDirection.dot(inward);
+      const closest = THREE.MathUtils.clamp(distance * alignment, 0, length);
+      // Finger pads flatten at contact. The rounded tip cap is narrower.
+      const clearance =
+        ballRadius + radius * handScale * (i === base + 3 ? 0.2 : 0.68);
+      if (
+        distance * distance + closest * (closest - 2 * distance * alignment) <
+        clearance * clearance
+      ) {
+        const tangentLength = Math.sqrt(
+          Math.max(0, distance * distance - clearance * clearance),
+        );
+        const limit =
+          length >= tangentLength && distance >= clearance
+            ? tangentLength / distance
+            : THREE.MathUtils.clamp(
+                (distance * distance +
+                  length * length -
+                  clearance * clearance) /
+                  (2 * distance * length),
+                -1,
+                1,
+              );
+        if (alignment > limit) {
+          tangent.copy(segmentDirection).addScaledVector(inward, -alignment);
+          if (tangent.lengthSq() < 0.015) {
+            // In a tight fist the requested bone can point directly at the
+            // centre. Continue along the preceding joint's side of the ball.
+            tangent.subVectors(
+              parent,
+              i === base + 1 ? points[0] : points[i - 2],
+            );
+            tangent.addScaledVector(inward, -tangent.dot(inward));
+            if (tangent.lengthSq() < 1e-6) {
+              tangent.set(
+                Math.abs(inward.x) < 0.8 ? 1 : 0,
+                Math.abs(inward.x) < 0.8 ? 0 : 1,
+                0,
+              );
+              tangent.addScaledVector(inward, -tangent.dot(inward));
+            }
+          }
+          segmentDirection
+            .copy(inward)
+            .multiplyScalar(limit)
+            .addScaledVector(
+              tangent.normalize(),
+              Math.sqrt(Math.max(0, 1 - limit * limit)),
+            );
+        }
+      }
+      child.copy(parent).addScaledVector(segmentDirection, length);
+    }
+  }
+}
 
 function gloveGeometry() {
   const vertices: number[] = [],
@@ -382,12 +485,21 @@ function gloveGeometry() {
       const z = new THREE.Vector3()
         .setFromMatrixColumn(bindFrames[i], 2)
         .normalize();
-      const prev = segment ? i - 1 : thumb ? 0 : 20 + digit;
-      const adjacent = t < 0.2 ? prev : Math.min(base + 2, i + 1);
+      const bend = firstBend + digit * 2;
+      const adjacent =
+        t < 0.32
+          ? segment
+            ? bend + segment - 1
+            : thumb
+              ? 0
+              : 20 + digit
+          : segment < 2
+            ? bend + segment
+            : i;
       const blend =
-        t < 0.2
-          ? 0.5 * (1 - t / 0.2)
-          : 0.5 * THREE.MathUtils.smoothstep(t, 0.75, 1);
+        t < 0.32
+          ? (segment ? 1 : 0.5) * (1 - THREE.MathUtils.smoothstep(t, 0, 0.32))
+          : THREE.MathUtils.smoothstep(t, 0.64, 1);
       const ring: number[] = [];
       for (let side = 0; side < last.length; side++) {
         const angle = (2 * Math.PI * side) / last.length;
@@ -437,7 +549,10 @@ function gloveGeometry() {
         } else if (innerWeb > 0) {
           // Anchor a little of the free margin to the index metacarpal so
           // it folds over the palm instead of rotating rigidly with the thumb.
-          ring.push(vertex(position, i, adjacent, blend, 21, 0.22 * innerWeb));
+          const indexWeb = 0.22 * innerWeb;
+          ring.push(
+            vertex(position, i, adjacent, blend * (1 - indexWeb), 21, indexWeb),
+          );
         } else {
           ring.push(vertex(position, i, adjacent, blend));
         }
@@ -509,11 +624,13 @@ export class RiggedHandModel {
     this.mesh.frustumCulled = false;
     this.bones.forEach((bone, i) => {
       bone.name =
-        i >= 21
-          ? "palm-" + (i - 20)
-          : i
-            ? digits[Math.floor((i - 1) / 4)].name + "-" + (((i - 1) % 4) + 1)
-            : "wrist";
+        i >= firstBend
+          ? `${digits[Math.floor((i - firstBend) / 2)].name}-bend-${((i - firstBend) % 2) + 1}`
+          : i >= 21
+            ? "palm-" + (i - 20)
+            : i
+              ? digits[Math.floor((i - 1) / 4)].name + "-" + (((i - 1) % 4) + 1)
+              : "wrist";
       bone.matrixAutoUpdate = false;
       (parentOf[i] < 0 ? this.mesh : this.bones[parentOf[i]]).add(bone);
     });
@@ -541,6 +658,7 @@ export class RiggedHandModel {
     h: number,
     handedness?: string,
     displayFiltered = false,
+    heldBall?: HandBallView,
   ): boolean {
     if (
       image.length !== 21 ||
@@ -583,6 +701,18 @@ export class RiggedHandModel {
         THREE.MathUtils.lerp(p.z, Number.isFinite(z) ? z : 0, depthBlend),
       );
     });
+    if (
+      heldBall?.held &&
+      heldBall.radiusPx > 0 &&
+      heldBall.depth !== undefined
+    ) {
+      ballCenter.set(
+        (heldBall.x - 0.5) * w * this.mesh.scale.x,
+        (0.5 - heldBall.y) * h,
+        heldBall.depth,
+      );
+      wrapFingers(this.points, heldBall.radiusPx);
+    }
     jointFrames(this.points, this.frames);
     this.applyFrames(this.frames);
     this.lastPose = now;
@@ -661,7 +791,7 @@ export class RiggedHandRenderer {
     const w = this.canvas.clientWidth,
       h = this.canvas.clientHeight;
     // Display poses already interpolate metric depth on the same timeline as XY.
-    if (!this.model.pose(points, world, w, h, handedness, true)) {
+    if (!this.model.pose(points, world, w, h, handedness, true, ball)) {
       if (ball) this.showBall(ball);
       else this.clear();
       return false;
@@ -706,10 +836,16 @@ export class RiggedHandRenderer {
           this.scene.add(this.gripMask);
         }
         this.gripMask.visible = true;
-        this.gripMask.scale.setScalar(Math.max(0.1, view.radiusPx - 0.5));
+        const mask = view.mask;
+        this.gripMask.scale.set(
+          Math.max(0.1, (mask?.majorPx ?? view.radiusPx) - 0.35),
+          Math.max(0.1, (mask?.minorPx ?? view.radiusPx) - 0.35),
+          view.radiusPx,
+        );
+        this.gripMask.rotation.z = mask?.angle ?? 0;
         this.gripMask.position.set(
-          (view.x - 0.5) * w,
-          (0.5 - view.y) * h,
+          ((mask?.x ?? view.x) - 0.5) * w,
+          (0.5 - (mask?.y ?? view.y)) * h,
           view.depth ?? 0,
         );
       } else if (this.gripMask) this.gripMask.visible = false;

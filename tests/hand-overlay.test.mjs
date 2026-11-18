@@ -24,12 +24,23 @@ test("a missed floor-camera sample preserves a grip briefly and prolonged loss s
     y = 0.7;
   let canceled = 0,
     thrown = 0,
-    cleared = 0;
+    cleared = 0,
+    draws = 0,
+    moves = 0,
+    angle = 0;
   const world = {
     targets: () => [{ kind: "standard", x, y, radiusPx: 24 }],
     grab: () => true,
-    move() {},
-    preview() {},
+    move() {
+      moves++;
+    },
+    view: () => ({
+      kind: "standard",
+      x,
+      y,
+      radiusPx: 24,
+      mask: { x, y, majorPx: 27, minorPx: 24, angle },
+    }),
     release: () => thrown++,
     cancel: () => canceled++,
   };
@@ -45,7 +56,10 @@ test("a missed floor-camera sample preserves a grip briefly and prolonged loss s
   );
   subject.ready = true;
   subject.renderer = {
-    show: () => true,
+    show: () => {
+      draws++;
+      return true;
+    },
     clear: () => cleared++,
     showBall() {},
   };
@@ -67,8 +81,32 @@ test("a missed floor-camera sample preserves a grip briefly and prolonged loss s
     });
   };
   read(50, true);
+  assert.equal(
+    draws,
+    0,
+    "inference must not draw the glove ahead of the world camera",
+  );
+  subject.presentSceneFrame(51);
+  assert.equal(draws, 1);
   read(125, true);
   assert.equal(subject.ball.holding, true);
+  assert.equal(moves, 0, "only the scene frame places the held mesh");
+  subject.presentSceneFrame(126);
+  assert.ok(moves > 0);
+  assert.equal(draws, 2);
+  subject.presentSceneFrame(141);
+  assert.equal(
+    draws,
+    2,
+    "a resting grip should not repaint its identical depth mask",
+  );
+  angle = 0.65;
+  subject.presentSceneFrame(156);
+  assert.equal(
+    draws,
+    3,
+    "refresh a rotated off-axis silhouette even when its center is fixed",
+  );
   read(330, false);
   assert.ok(cleared > 0, "hide the old glove during motion blur");
   assert.equal(canceled, 0, "a single miss must not lose the picked-up ball");

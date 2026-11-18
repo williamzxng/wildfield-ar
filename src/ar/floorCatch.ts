@@ -72,7 +72,8 @@ export class FloorCatch implements CatchWorld {
   private readonly carry = new THREE.Vector2();
   private attraction = 0;
   private handoff = 1;
-  private heldDepth = 1;
+  private pickupRadiusFraction = 0;
+  private carryRadiusFraction = 0;
   private camera?: THREE.Camera;
   private width = 1;
   private height = 1;
@@ -142,7 +143,8 @@ export class FloorCatch implements CatchWorld {
       -this.point
         .copy(center)
         .applyMatrix4(this.root.matrixWorld)
-        .applyMatrix4(this.camera!.matrixWorldInverse).z / this.root.scale.x
+        .applyMatrix4(this.camera!.matrixWorldInverse).z /
+      this.root.matrixWorld.getMaxScaleOnAxis()
     );
   }
 
@@ -157,11 +159,10 @@ export class FloorCatch implements CatchWorld {
 
   private atDepth(x: number, y: number, depth: number) {
     const ray = this.localRay(x, y);
-    let t = depth / Math.max(0.1, ray.direction.dot(this.forward));
-    // If the hand points through the floor, slide the capsule along the surface.
-    if (ray.direction.y < -0.001 && ray.origin.y > this.game.ballRadius)
-      t = Math.min(t, (this.game.ballRadius - ray.origin.y) / ray.direction.y);
-    return ray.at(t, this.point);
+    return ray.at(
+      depth / Math.max(0.1, ray.direction.dot(this.forward)),
+      this.point,
+    );
   }
 
   private arrange() {
@@ -203,29 +204,57 @@ export class FloorCatch implements CatchWorld {
       .copy(center)
       .applyMatrix4(this.root.matrixWorld)
       .project(this.camera);
-    if (
-      radiusPx <= 0 ||
-      p.z < -1 ||
-      p.z > 1 ||
-      Math.abs(p.x) > 1 ||
-      Math.abs(p.y) > 1
-    )
-      return null;
+    if (radiusPx <= 0 || p.z < -1 || p.z > 1) return null;
     return { kind, x: (1 + p.x) / 2, y: (1 - p.y) / 2, radiusPx };
   }
 
   targets(width: number, height: number): CatchTarget[] {
     if (!this.active || this.game.phase !== "ready") return [];
-    // Retain the initial anchor as the reach-test center throughout attraction.
     const target = this.project(this.home, width, height);
-    return target ? [target] : [];
+    return target &&
+      target.x >= 0 &&
+      target.x <= 1 &&
+      target.y >= 0 &&
+      target.y <= 1
+      ? [target]
+      : [];
   }
 
   /** Actual rendered projection for the glove's depth-only occluder. */
   view(width: number, height: number) {
-    return this.active && this.game.phase === "held"
-      ? this.project(this.ball.position, width, height)
-      : null;
+    if (!this.active || this.game.phase !== "held") return null;
+    const view = this.project(this.ball.position, width, height);
+    if (!view) return null;
+    const camera = this.camera!;
+    const center = this.point
+      .copy(this.ball.position)
+      .applyMatrix4(this.root.matrixWorld)
+      .applyMatrix4(camera.matrixWorldInverse);
+    const r = this.game.ballRadius * this.root.matrixWorld.getMaxScaleOnAxis();
+    const depth = -center.z;
+    const h = depth * depth - r * r;
+    const gripProgress = 1 - (1 - this.handoff) ** 3;
+    if (h <= 0) return { ...view, gripProgress };
+    // Tangent rays to a sphere bound an ellipse. Its center is displaced
+    // outwards from the projected 3D center when the hand is off-axis.
+    const fx = (width * camera.projectionMatrix.elements[0]) / 2;
+    const fy = (height * camera.projectionMatrix.elements[5]) / 2;
+    const factor = (r * r) / h;
+    const xx = factor * fx * fx * (1 + (center.x * center.x) / h);
+    const yy = factor * fy * fy * (1 + (center.y * center.y) / h);
+    const xy = (factor * fx * fy * center.x * center.y) / h;
+    const difference = Math.hypot(xx - yy, 2 * xy);
+    return {
+      ...view,
+      gripProgress,
+      mask: {
+        x: view.x + (factor * fx * center.x) / (width * depth),
+        y: view.y - (factor * fy * center.y) / (height * depth),
+        majorPx: Math.sqrt((xx + yy + difference) / 2),
+        minorPx: Math.sqrt((xx + yy - difference) / 2),
+        angle: 0.5 * Math.atan2(2 * xy, xx - yy),
+      },
+    };
   }
 
   magnet(target: BallKind | null, x: number, y: number, strength: number) {
@@ -234,7 +263,7 @@ export class FloorCatch implements CatchWorld {
     if (this.attraction > 0) this.aimPoint.set(x, y);
   }
 
-  grab(selected: BallKind, x: number, y: number, _radiusFraction?: number) {
+  grab(selected: BallKind, x: number, y: number, radiusFraction?: number) {
     if (
       selected !== kind ||
       !this.active ||
@@ -242,22 +271,33 @@ export class FloorCatch implements CatchWorld {
       !this.targets(this.width, this.height).length
     )
       return false;
-    // Take ownership of the current displayed mesh, including its partially
-    // completed magnetic approach. The first held frame is exactly the last floor frame.
-    this.heldDepth = this.depth(this.ball.position);
+    // The handoff starts at the actual floor center and radius on the frame
+    // ownership changes. The ball's physical radius stays fixed thereafter.
+    this.pickupRadiusFraction =
+      this.radiusPx(this.depth(this.ball.position)) /
+      Math.min(this.width, this.height);
+    this.carryRadiusFraction = this.pickupRadiusFraction;
     this.carry.set(x, y);
     this.carryStart.copy(this.ball.position);
     this.palmView = this.gripOffset = undefined;
     this.handoff = 0;
     this.attraction = 0;
     this.game.hold(this.ball.position);
+    this.setCarryRadius(radiusFraction);
     this.render(0);
     this.publish();
     return true;
   }
 
   private carryBall() {
-    const goal = this.atDepth(this.carry.x, this.carry.y, this.heldDepth);
+    // Solve depth from the tracked palm's apparent size. The sphere moves
+    // closer as the hand approaches the camera and keeps its world scale.
+    const pixels = this.carryRadiusFraction * Math.min(this.width, this.height);
+    const goal = this.atDepth(
+      this.carry.x,
+      this.carry.y,
+      this.radiusPx(1) / pixels,
+    );
     this.ball.position.lerpVectors(
       this.carryStart,
       goal,
@@ -280,14 +320,23 @@ export class FloorCatch implements CatchWorld {
     }
   }
 
+  private setCarryRadius(fraction?: number) {
+    if (fraction !== undefined && Number.isFinite(fraction) && fraction > 0)
+      this.carryRadiusFraction = Math.max(
+        this.pickupRadiusFraction,
+        Math.min(fraction, 0.48),
+      );
+  }
+
   move(
     x: number,
     y: number,
-    _radiusFraction?: number,
+    radiusFraction?: number,
     palmRotation?: THREE.Quaternion,
   ) {
     if (!this.active || this.game.phase !== "held") return;
     this.carry.set(x, y);
+    this.setCarryRadius(radiusFraction);
     if (palmRotation) this.palmView = palmRotation;
     this.carryBall();
   }
@@ -480,21 +529,8 @@ export class FloorCatch implements CatchWorld {
     reach.visible = this.fingertipSpot.visible = false;
     glints.visible = false;
     if (phase === "ready") {
-      const goal =
-        near > 0
-          ? this.atDepth(
-              this.aimPoint.x,
-              this.aimPoint.y,
-              this.depth(this.home),
-            )
-          : this.point.copy(this.home);
-      if (near > 0) {
-        goal.lerp(this.home, 1 - near * 0.78);
-        goal.y += near * radius * 0.32;
-      }
-      ball.position.lerp(goal, 1 - Math.exp(-dt / 0.065));
-      if (ball.position.distanceToSquared(goal) < 1e-7)
-        ball.position.copy(goal);
+      // Proximity gives visual reach feedback. Only a confirmed grab moves the sphere.
+      ball.position.copy(this.home);
       if (near > 0) {
         // The fingertip midpoint defines a pick ray. Its intersection with the
         // registered floor gives the player a contact cue in the real camera view.
