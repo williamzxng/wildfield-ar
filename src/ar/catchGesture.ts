@@ -96,12 +96,18 @@ function rotationDominates(
 ) {
   if (!from.rotation || !to.rotation) return false;
   const angle = from.rotation.angleTo(to.rotation);
-  if (angle < 0.29) return false;
   const dx = (to.x - from.x) * width,
     dy = (to.y - from.y) * height;
   const distance = Math.hypot(dx, dy);
   const wx = (to.wristX - from.wristX) * width,
     wy = (to.wristY - from.wristY) * height;
+  // A turn can move the knuckles fast enough to resemble a lateral sweep
+  // within one camera interval while the wrist stays planted.
+  if (
+    angle < 0.29 &&
+    !(angle >= 0.09 && distance > 3 && Math.hypot(wx, wy) < 0.4 * distance)
+  )
+    return false;
   const sharedTravel = Math.min(
     distance,
     (dx * wx + dy * wy) / Math.max(1, distance),
@@ -136,6 +142,7 @@ export class CatchGesture {
     y: number;
     t: number;
     spread: number;
+    brisk: boolean;
     motion: CatchMotion | null;
   };
 
@@ -381,9 +388,18 @@ export class CatchGesture {
         : openingTravel <= 0.1
     )
       this.lastClosedAt = sample.t;
-    const briskOpening =
-      (uncurled && sample.t - this.lastClosedAt <= 230) ||
-      openingTravel >= Math.max(0.19, (sample.t - this.lastClosedAt) * 0.0012);
+    // A sparse camera may see the grip and the fully open hand on successive
+    // readings. Attribute a small push only to the opening edge or its next
+    // observation; an already-open hand must not turn later jitter into a throw.
+    const sinceClosed = sample.t - this.lastClosedAt;
+    const nextAfterGrip =
+      this.previousPalm?.t === this.lastClosedAt && sinceClosed <= 350;
+    const briskOpening = this.opening
+      ? this.opening.brisk &&
+        this.votes === 1 &&
+        sample.t - this.opening.t <= 350
+      : (uncurled && (sinceClosed <= 230 || nextAfterGrip)) ||
+        openingTravel >= Math.max(0.19, sinceClosed * 0.0012);
     const separated = measured.gap >= 0.32 && gapChange >= 0.14;
     const depthAgrees = depth === undefined || depth >= 0.32;
     const inspecting =
@@ -487,6 +503,7 @@ export class CatchGesture {
       y: this.anchor!.y,
       t: sample.t,
       spread,
+      brisk: briskOpening,
       motion,
     };
     // Finger opening can arrive one inference before forward extension. Give

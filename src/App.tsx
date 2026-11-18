@@ -38,7 +38,7 @@ const handLabels: Record<HandStatus, string> = {
 function catchMessage(phase: Phase, shake: number) {
   switch (phase) {
     case "held":
-      return "Turn your wrist to inspect. Flick forward and open your hand to throw.";
+      return "Turn your wrist to inspect. Open your fingers with a small forward flick to throw.";
     case "thrown":
       return "Ball in flight";
     case "missed":

@@ -8,10 +8,59 @@ type PalmSize = {
   across: number;
   along: number;
   diagonal: number;
+  indexDiagonal: number;
+  ringDiagonal: number;
+  wristSpans: number[];
   rotation?: Quaternion;
 };
-type Span = "across" | "along" | "diagonal";
-const palmSpans: readonly Span[] = ["across", "along", "diagonal"];
+type Span = "across" | "along" | "diagonal" | "indexDiagonal" | "ringDiagonal";
+const palmSpans: readonly Span[] = [
+  "across",
+  "along",
+  "diagonal",
+  "indexDiagonal",
+  "ringDiagonal",
+];
+
+// Different knuckles remain visible as the palm turns edge-on. Require
+// agreement across the useful wrist-to-knuckle spans when the fingers open.
+function openingPush(
+  from: PalmSize,
+  previous: PalmSize,
+  to: PalmSize,
+  dt: number,
+  turn: number,
+) {
+  if (dt > 350 || turn > 0.32) return 0;
+  let smallest = Infinity,
+    largest = -Infinity,
+    total = 0,
+    advancing = 0,
+    count = 0;
+  for (let i = 0; i < to.wristSpans.length; i++) {
+    const a = from.wristSpans[i],
+      b = to.wristSpans[i];
+    if (Math.min(a, b, previous.wristSpans[i]) < 14) continue;
+    if (a - b < 1.1) return 0;
+    count++;
+    const fraction = 1 - b / a;
+    smallest = Math.min(smallest, fraction);
+    largest = Math.max(largest, fraction);
+    total += fraction;
+    if (b < previous.wristSpans[i]) advancing++;
+  }
+  if (count < 2) return 0;
+  const shrink = total / count;
+  const speed = (1000 * shrink) / dt;
+  return advancing >= 2 &&
+    smallest >= 0.019 &&
+    largest - smallest <= 0.04 &&
+    shrink >= 0.028 &&
+    shrink < 0.15 &&
+    speed >= 0.115
+    ? speed
+    : 0;
+}
 
 /** A push along the viewing ray has little screen travel. Two perpendicular
  * palm spans shrinking together provide evidence of forward motion. Neither
@@ -73,17 +122,52 @@ export class ForwardFlick {
       const facing = Math.hypot(dx, dy) / Math.hypot(dx, dy, dz);
       return pixels >= 10 && facing >= 0.5 ? pixels / facing : 0;
     };
+    const along = span(0, 9),
+      diagonal = span(0, 17),
+      indexDiagonal = span(0, 5),
+      ringDiagonal = span(0, 13);
+    const focal = 0.7 * Math.max(width, height);
+    const atWristDepth = (index: number, length: number) => {
+      // Foreshortening alone leaves a perspective change: the near and far
+      // knuckles sit at different lens distances during a wrist inspection.
+      if (world?.length !== 21 || !length) return length;
+      const p = world[index],
+        wrist = world[0];
+      const z = (p.z ?? 0) - (wrist.z ?? 0);
+      const fraction = z / Math.hypot(p.x - wrist.x, p.y - wrist.y, z);
+      const denominator = 1 - (length * fraction) / focal;
+      return denominator > 0.25 && Number.isFinite(denominator)
+        ? length / denominator
+        : 0;
+    };
     const sample: PalmSize = {
       time,
       across: span(5, 17),
-      along: span(0, 9),
-      diagonal: span(0, 17),
+      along,
+      diagonal,
+      indexDiagonal,
+      ringDiagonal,
+      wristSpans: [
+        atWristDepth(5, indexDiagonal),
+        atWristDepth(9, along),
+        atWristDepth(13, ringDiagonal),
+        atWristDepth(17, diagonal),
+      ],
       rotation,
     };
     if (palmSpans.filter((key) => sample[key] >= 12).length < 2)
       return this.miss();
     const previous = this.samples.at(-1);
     if (previous && time <= previous.time) return;
+    if (previous && time - previous.time < 150) {
+      // At video cadence a noisy wrist moves all four lengths together. Smooth
+      // only the weak-release evidence, leaving strong and sparse samples immediate.
+      const alpha = 1 - Math.exp(-(time - previous.time) / 70);
+      sample.wristSpans.forEach((raw, i) => {
+        const last = previous.wristSpans[i];
+        if (raw && last) sample.wristSpans[i] = last + alpha * (raw - last);
+      });
+    }
     const pulse = this.impulse;
     if (pulse) {
       // Repositioning a closed hand can prime a push. If the player then
@@ -108,8 +192,7 @@ export class ForwardFlick {
         const [a, b] = palmSpans.filter(
           (key) => Math.min(sample[key], previous[key], from[key]) >= 12,
         );
-        if (!a || !b || sample[a] >= previous[a] || sample[b] >= previous[b])
-          continue;
+        if (!a || !b) continue;
         const across = 1 - sample[a] / from[a];
         const along = 1 - sample[b] / from[b];
         const turn =
@@ -121,16 +204,20 @@ export class ForwardFlick {
           Math.max(from[a], from[b]) / (0.7 * Math.max(width, height));
         const shrink = (across + along) / 2 - 2 * Math.sin(turn / 2) * pivot;
         const speed = (1000 * shrink) / dt;
-        if (
-          Math.min(across, along) < 0.025 ||
-          Math.max(across, along) > 0.48 ||
-          Math.abs(across - along) > Math.min(0.12, shrink * 1.1) ||
-          Math.min(from[a] - sample[a], from[b] - sample[b]) < 1.3 ||
-          speed < 0.26
-        )
-          continue;
-        const needsSnap = shrink < 0.055;
-        if (needsSnap && (shrink < 0.033 || speed < 0.33)) continue;
+        const clearPush =
+          shrink >= 0.055 &&
+          speed >= 0.26 &&
+          sample[a] < previous[a] &&
+          sample[b] < previous[b] &&
+          Math.min(across, along) >= 0.025 &&
+          Math.max(across, along) <= 0.48 &&
+          Math.abs(across - along) <= Math.min(0.12, shrink * 1.1) &&
+          Math.min(from[a] - sample[a], from[b] - sample[b]) >= 1.3;
+        const needsSnap = !clearPush;
+        const measuredSpeed = clearPush
+          ? speed
+          : openingPush(from, previous, sample, dt, turn);
+        if (!measuredSpeed) continue;
         if (
           needsSnap &&
           this.impulse &&
@@ -141,9 +228,13 @@ export class ForwardFlick {
         this.impulse = {
           ...sample,
           spans: [a, b],
-          speed: clamp(0.72 + speed, 0.9, 2.4),
+          speed: clamp(0.72 + measuredSpeed, 0.9, 2.4),
           needsSnap,
-          expires: time + clamp((time - previous.time) * 2.5, 230, 380),
+          expires:
+            time +
+            (needsSnap
+              ? clamp((time - previous.time) * 1.7, 100, 350)
+              : clamp((time - previous.time) * 2.5, 230, 380)),
         };
         break;
       }

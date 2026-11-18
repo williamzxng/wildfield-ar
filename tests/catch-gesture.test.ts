@@ -328,21 +328,23 @@ function inspecting(
   gap: number,
   shift = 0,
   scale = 1,
+  axisAngle = Math.PI / 4,
 ) {
   const pose = articulated(closed, gap);
   const wrist = pose.world[0];
   const c = Math.cos(turn),
     s = Math.sin(turn),
-    a = Math.SQRT1_2;
+    ax = Math.sin(axisAngle),
+    ay = Math.cos(axisAngle);
   const world = pose.world.map((p) => {
     const x = p.x - wrist.x,
       y = p.y - wrist.y,
       z = p.z - wrist.z;
-    const axial = ((x + y) / 2) * (1 - c);
+    const axial = (x * ax + y * ay) * (1 - c);
     return {
-      x: wrist.x + x * c + a * z * s + axial,
-      y: wrist.y + y * c - a * z * s + axial,
-      z: wrist.z + z * c + a * (y - x) * s,
+      x: wrist.x + x * c + ay * z * s + ax * axial,
+      y: wrist.y + y * c - ax * z * s + ay * axial,
+      z: wrist.z + z * c + (ax * y - ay * x) * s,
     };
   });
   const image = world.map((p) => ({
@@ -369,6 +371,23 @@ test("turning a held ball for inspection keeps it in the hand even as the pinch 
     assert.ok(g.holding);
     assert.equal(releases.length, 0);
   }
+});
+
+test("a side-on inspection around a planted wrist cannot throw sideways when the fingers relax", () => {
+  const { g, releases } = fixture();
+  let time = 0;
+  const see = (degrees: number, curled: boolean, gap: number) => {
+    const pose = inspecting((degrees * Math.PI) / 180, curled, gap, 0, 1, 1.13);
+    g.observe(pose, w, h, time);
+    time += 100;
+  };
+  see(0, false, 0.12);
+  see(0, false, 0.12);
+  for (const angle of [14, 28, 42, 56, 70, 70, 70, 78.75, 87.5])
+    see(angle, true, 0.85);
+  for (const angle of [96.25, 105, 105, 105]) see(angle, false, 0.9);
+  assert.ok(g.holding);
+  assert.deepEqual(releases, []);
 });
 
 test("rolling a cupped grip and repositioning it tolerates a spurious open reading, then a new flick throws", () => {
@@ -596,6 +615,77 @@ test("an open reading arriving one sparse camera observation before the push sti
   g.observe(pushingHand(1, 0.8), w, h, 140);
   g.observe(pushingHand(0.87, 0.81), w, h, 475);
   assert.equal(releases[0]?.motion?.forward, true);
+});
+
+test("small forward finger releases work edge-on while a wrist inspection stays latched", () => {
+  for (const handedness of ["Right", "Left"]) {
+    for (const [start, end, scale, dt] of [
+      [72, 72, 0.97, 180],
+      [85, 93, 0.96, 200],
+      [96, 100, 0.96, 310],
+      [89, 96, 1, 160],
+      [89, 96, 0.99, 160],
+    ]) {
+      const { g, releases } = fixture();
+      const see = (
+        time: number,
+        degrees: number,
+        curled: boolean,
+        size: number,
+      ) => {
+        const base = articulated(curled, curled ? 0.85 : 0.12);
+        const angle = (degrees * Math.PI) / 180;
+        const world = base.world.map((p) => {
+          const x = handedness === "Right" ? p.x : -p.x;
+          return {
+            x: x * Math.cos(angle) + p.z * Math.sin(angle),
+            y: p.y,
+            z: p.z * Math.cos(angle) - x * Math.sin(angle),
+          };
+        });
+        const image = world.map((p) => ({
+          x: 0.5 + (p.x * size * 1000) / w,
+          y: 0.72 + ((p.y - 0.015) * size * 1000) / h,
+          z: (p.z * size * 1000) / w,
+        }));
+        g.observe({ image, world, handedness }, w, h, time);
+      };
+      see(0, 0, false, 1);
+      see(65, 0, false, 1);
+      see(140, 0, true, 1);
+      let time = 140;
+      for (const degrees of [24, 49, 71, 94, 108, start]) {
+        see((time += 80), degrees, true, 1);
+        assert.ok(g.holding);
+      }
+      see((time += 230), start, true, 1);
+      see(time + dt, end, false, scale);
+      assert.equal(
+        !!releases[0]?.motion?.forward,
+        scale < 0.985,
+        `${handedness} at ${start}–${end}° with scale ${scale} over ${dt} ms`,
+      );
+      assert.equal(g.holding, scale >= 0.985);
+    }
+  }
+});
+
+test("a small push on either side of a sparse finger-opening observation releases once", () => {
+  for (const openFirst of [true, false]) {
+    const { g, grab, releases } = fixture();
+    grab();
+    g.observe(pushingHand(1, 0.11), w, h, 150);
+    g.observe(
+      pushingHand(openFirst ? 1 : 0.96, openFirst ? 0.78 : 0.11),
+      w,
+      h,
+      360,
+    );
+    assert.ok(g.holding);
+    g.observe(pushingHand(0.96, 0.8), w, h, 660);
+    assert.equal(releases.length, 1);
+    assert.ok(releases[0].motion?.forward);
+  }
 });
 
 test("depth wins over a small sideways wobble while a broad sweep keeps its direction", () => {
