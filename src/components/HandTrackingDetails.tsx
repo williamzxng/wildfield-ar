@@ -12,12 +12,14 @@ export function HandTrackingDetails({ root, label, mode }: Props) {
   const details = useRef<HTMLDetailsElement>(null);
   const latest = useRef<HandDiagnostics | null>(null);
   const [snapshot, setSnapshot] = useState<HandDiagnostics | null>(null);
+  const [holdingBall, setHoldingBall] = useState(false);
   const [copyStatus, setCopyStatus] = useState("");
   const [selectable, setSelectable] = useState("");
   useEffect(() => {
     const target = root.current;
     const onDiagnostics = (event: Event) => {
       latest.current = (event as CustomEvent<HandDiagnostics>).detail;
+      setHoldingBall(latest.current.ballHeld);
       if (details.current?.open) setSnapshot(latest.current);
     };
     target?.addEventListener("wildfield-hand-diagnostics", onDiagnostics);
@@ -74,10 +76,12 @@ export function HandTrackingDetails({ root, label, mode }: Props) {
     >
       <summary
         className="hand-indicator"
-        aria-label={label + ", tracking details"}
+        aria-label={
+          (holdingBall ? "Ball in hand" : label) + ", tracking details"
+        }
       >
         <Hand size={15} aria-hidden />
-        <span role="status">{label}</span>
+        <span role="status">{holdingBall ? "Ball in hand" : label}</span>
         <ChevronDown size={13} aria-hidden />
       </summary>
       <div className="tracking-panel">

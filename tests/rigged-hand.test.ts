@@ -75,7 +75,7 @@ test("a skinned palm, five joint chains, and a short cuff register to all 21 cam
       );
       if (mirrored) for (const p of target) p.x = -p.x;
       const { world, image } = project(target);
-      assert.ok(rig.pose(image, world, 390, 844, mirrored ? "Left" : "Right"));
+      assert.ok(rig.pose(image, world, 390, 844, mirrored ? "Right" : "Left"));
       rig.mesh.updateMatrixWorld(true);
       for (let i = 0; i < 21; i++) {
         const actual = rig.mesh.skeleton.bones[i].getWorldPosition(
@@ -123,6 +123,76 @@ test("curling the index deforms its skinned fingertip while the palm and other f
       0,
     );
     assert.equal(rig.pose([], undefined, 390, 844), false);
+  } finally {
+    rig.dispose();
+  }
+});
+
+test("thumb pads keep their roll as a pinch turns across the palm", () => {
+  const { rig, joints } = fixture();
+  try {
+    const across = joints[17].clone().sub(joints[5]).normalize();
+    const normal = across
+      .clone()
+      .cross(joints[9].clone().sub(joints[0]))
+      .normalize();
+    let previous: Vector3 | undefined;
+    for (let k = -20; k <= 20; k++) {
+      const pose = joints.map((p) => p.clone());
+      pose[2].set(-0.048, 0.045, 0.018);
+      pose[3]
+        .copy(pose[2])
+        .addScaledVector(across, 0.027)
+        .addScaledVector(normal, k * 0.00027);
+      pose[4].copy(pose[3]).addScaledVector(across, 0.02);
+      pose[8].copy(pose[4]);
+      const frame = project(pose);
+      rig.pose(frame.image, frame.world, 390, 844, "Left", true);
+      rig.mesh.updateMatrixWorld(true);
+      const axis = new Vector3()
+        .setFromMatrixColumn(rig.mesh.skeleton.bones[2].matrixWorld, 0)
+        .normalize();
+      if (previous)
+        assert.ok(
+          axis.dot(previous) > 0.99,
+          "a submillimetre thumb movement flipped its skin",
+        );
+      previous = axis;
+    }
+  } finally {
+    rig.dispose();
+  }
+});
+
+test("a mirrored camera pose reflects the entire skin through a wrist roll", () => {
+  const { rig, joints } = fixture();
+  try {
+    for (const roll of [0.16, 1.53, 2.6]) {
+      const rotated = joints.map((p) =>
+        p.clone().applyMatrix4(new Matrix4().makeRotationY(roll)),
+      );
+      const skin = (pose: Vector3[], hand: string) => {
+        const frame = project(pose);
+        rig.pose(frame.image, frame.world, 390, 844, hand, true);
+        rig.mesh.updateMatrixWorld(true);
+        const indices = rig.mesh.geometry.getAttribute("skinIndex");
+        return Array.from({ length: Math.ceil(indices.count / 31) }, (_, j) =>
+          rig.mesh.localToWorld(
+            rig.mesh.getVertexPosition(j * 31, new Vector3()),
+          ),
+        );
+      };
+      const left = skin(rotated, "Left"),
+        right = skin(
+          rotated.map((p) => new Vector3(-p.x, p.y, p.z)),
+          "Right",
+        );
+      for (let i = 0; i < right.length; i++) {
+        close(right[i].x + left[i].x, (0.53 - 0.5) * 390 * 2);
+        close(right[i].y, left[i].y);
+        close(right[i].z, left[i].z);
+      }
+    }
   } finally {
     rig.dispose();
   }

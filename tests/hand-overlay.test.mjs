@@ -4,10 +4,13 @@ import { HandOverlay } from "../src/ar/handOverlay.ts";
 
 test("a visible XR session snapshots and rigs each fresh pose even when its document is hidden", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
   let worker,
     terminated = false,
     removed = false;
-  const frames = [],
+  const parked = [],
+    frames = [],
     poses = [],
     states = [];
   const context = {
@@ -81,6 +84,7 @@ test("a visible XR session snapshots and rigs each fresh pose even when its docu
   );
   subject.renderer = {
     show: (...args) => poses.push(args),
+    showBall: (ball) => parked.push(ball),
     clear() {},
     dispose() {},
   };
@@ -106,7 +110,14 @@ test("a visible XR session snapshots and rigs each fresh pose even when its docu
   };
   subject.start();
   worker.reply({ type: "ready", delegate: "GPU" });
+  assert.equal(
+    parked.at(-1)?.held,
+    false,
+    "the ball is visible before the first hand",
+  );
+  clock = 100;
   subject.submit(frame, 100);
+  clock = 200;
   subject.submit(frame, 200);
   assert.deepEqual(
     frames.filter((f) => f[0] === frame),
@@ -115,17 +126,31 @@ test("a visible XR session snapshots and rigs each fresh pose even when its docu
   // On a cold start shader compilation can outlast both of the old
   // four-second frame and five-second inference deadlines.
   t.mock.timers.tick(8000);
+  clock += 8000;
   assert.equal(states.at(-1), "loading");
   assert.equal(terminated, false);
   worker.reply(result);
+  assert.equal(
+    states.at(-1),
+    "searching",
+    "ignore a pose captured before cold startup finished",
+  );
+  assert.equal(poses.length, 0);
+  const warmedAt = clock;
+  function submit(time, register, crop) {
+    clock = warmedAt + time;
+    subject.submit(frame, clock, register, crop);
+  }
+  submit(100);
+  worker.reply(result);
   assert.equal(states.at(-1), "tracked");
   assert.equal(poses.length, 1);
-  subject.submit(frame, 200);
+  submit(200);
   subject.clear();
   worker.reply(result);
   assert.equal(poses.length, 1);
   poses.length = 0;
-  subject.submit(frame, 300, (p) => ({ x: 1 - p.x, y: p.y }), {
+  submit(300, (p) => ({ x: 1 - p.x, y: p.y }), {
     x: 140,
     y: 100,
     width: 800,
@@ -153,17 +178,17 @@ test("a visible XR session snapshots and rigs each fresh pose even when its docu
     "searching",
     "tracked",
   ]);
-  assert.equal(subject.wantsFrame(305), false);
+  assert.equal(subject.wantsFrame(warmedAt + 305), false);
   subject.clear();
   const miss = {
     type: "result",
     result: { landmarks: [], worldLandmarks: [], handedness: [] },
   };
   for (const time of [400, 600, 800]) {
-    subject.submit(frame, time);
+    submit(time);
     worker.reply(miss);
   }
-  subject.submit(frame, 1000);
+  submit(1000);
   const [, x, y, w, h] = frames.filter((f) => f[0] === frame).at(-1);
   assert.equal(w, h);
   assert.ok(w < frame.width);
@@ -174,9 +199,9 @@ test("a visible XR session snapshots and rigs each fresh pose even when its docu
   assert.ok(Math.abs(point.y - (y + 0.3 * h) / frame.height) < 1e-6);
   assert.ok(Math.abs(point.z - (-0.04 * w) / frame.width) < 1e-6);
   subject.clear();
-  subject.submit(frame, 1100);
+  submit(1100);
   worker.reply(result);
-  subject.submit(frame, 1200);
+  submit(1200);
   const shifted = points.map((p) => ({ ...p, x: p.x + 0.06 }));
   worker.reply({
     ...result,
@@ -194,9 +219,9 @@ test("a visible XR session snapshots and rigs each fresh pose even when its docu
   // new submissions while that frame is in flight.
   for (let index = 0; index < 30; index++) {
     const now = 1300 + (index * 1000) / 30;
-    assert.equal(subject.wantsFrame(now), true);
-    subject.submit(frame, now);
-    assert.equal(subject.wantsFrame(now + 100), false);
+    assert.equal(subject.wantsFrame(warmedAt + now), true);
+    submit(now);
+    assert.equal(subject.wantsFrame(clock + 100), false);
     worker.reply(miss);
   }
   assert.equal(
@@ -204,10 +229,20 @@ test("a visible XR session snapshots and rigs each fresh pose even when its docu
     undefined,
     "a missed hand stops pending motion",
   );
-  subject.submit(frame, 2400);
+  // Fast inference on slow XR readbacks still represents a continuous hand.
+  // Keep the glove and its grip available between positive observations.
+  subject.clear();
+  for (const time of [2500, 2980, 3460]) {
+    submit(time);
+    worker.reply(result);
+    t.mock.timers.tick(480);
+    assert.equal(states.at(-1), "tracked");
+  }
+  const drawsBeforeDispose = poses.length;
+  submit(3950);
   subject.dispose();
   worker.reply(result);
-  assert.equal(poses.length, 4);
+  assert.equal(poses.length, drawsBeforeDispose);
   assert.ok(removed && terminated);
   assert.equal(subject.wantsFrame(500), false);
 });

@@ -1,4 +1,7 @@
 import * as THREE from "three";
+import { createBall } from "../game/models";
+import { disposeScene } from "./creature";
+import type { HandBallView } from "./handBall";
 
 /** Image landmarks use top-left normalized coordinates. World landmarks use metres. */
 export interface HandPoint {
@@ -58,6 +61,10 @@ const outward = new THREE.Vector3();
 const position = new THREE.Vector3();
 const scale = new THREE.Vector3();
 const inverse = new THREE.Matrix4();
+const palmX = new THREE.Vector3();
+const palmY = new THREE.Vector3();
+const parentY = new THREE.Vector3();
+const turn = new THREE.Quaternion();
 
 function basis(
   matrix: THREE.Matrix4,
@@ -90,7 +97,10 @@ function jointFrames(points: THREE.Vector3[], frames: THREE.Matrix4[]) {
     0.01,
     (points[5].distanceTo(points[17]) / span + along.length() / palmLength) / 2,
   );
-  basis(frames[0], along, across, outward)
+  basis(frames[0], along, across, outward);
+  palmX.setFromMatrixColumn(frames[0], 0);
+  palmY.setFromMatrixColumn(frames[0], 1);
+  frames[0]
     .scale(
       scale.set(
         thickness,
@@ -103,19 +113,31 @@ function jointFrames(points: THREE.Vector3[], frames: THREE.Matrix4[]) {
     frames[21 + i].copy(frames[0]).setPosition(points[joint]),
   );
   for (const { base } of digits) {
+    xAxis.copy(palmX);
+    parentY.copy(palmY);
     for (let j = 0; j < 4; j++) {
       const i = base + j;
-      // The terminal landmark is a tip. Its orientation follows the fingertip segment.
-      const a = j === 3 ? i - 1 : i;
-      const b = a + 1;
-      along.subVectors(points[b], points[a]);
+      if (j === 3) {
+        frames[i].copy(frames[i - 1]).setPosition(points[i]);
+        continue;
+      }
+      along.subVectors(points[i + 1], points[i]);
       const stretch = Math.max(
         0.01,
-        along.length() / bindPoints[b].distanceTo(bindPoints[a]),
+        along.length() / bindPoints[i + 1].distanceTo(bindPoints[i]),
       );
-      basis(frames[i], along, across, outward)
+      // Transport the roll down each articulated chain. A fresh projection
+      // of the palm's width axis flips when a pinching thumb crosses that axis.
+      if (along.lengthSq() > 1e-12) yAxis.copy(along).normalize();
+      else yAxis.copy(parentY);
+      xAxis.applyQuaternion(turn.setFromUnitVectors(parentY, yAxis));
+      zAxis.crossVectors(xAxis, yAxis).normalize();
+      xAxis.crossVectors(yAxis, zAxis).normalize();
+      frames[i]
+        .makeBasis(xAxis, yAxis, zAxis)
         .scale(scale.set(thickness, stretch, thickness))
         .setPosition(points[i]);
+      parentY.copy(yAxis);
     }
   }
 }
@@ -205,8 +227,17 @@ function gloveGeometry() {
       const heel = Math.exp(
         -(((x - 0.021) / 0.014) ** 2 + ((y - 0.026) / 0.027) ** 2),
       );
+      const hollow = Math.exp(-((x / 0.016) ** 2 + ((y - 0.044) / 0.021) ** 2));
+      const knucklePad =
+        (Math.exp(-(((y - 0.066) / 0.013) ** 2)) *
+          (1 + Math.cos(2 * Math.PI * mix))) /
+        2;
       const depth =
-        face * (rz * shape + (face > 0 ? 0.0058 * thenar + 0.0026 * heel : 0)) +
+        face *
+          (rz * shape +
+            (face > 0
+              ? 0.006 * thenar + 0.0035 * heel - 0.0033 * hollow
+              : 0.0021 * knucklePad)) +
         THREE.MathUtils.lerp(a.z, b.z, mix) * taper;
       position.set(x, height, depth);
       // Let the side of the palm travel with the thumb metacarpal.
@@ -344,8 +375,16 @@ function gloveGeometry() {
         // Widen the inner edge of the first thumb segment into a pliable
         // web, then converge to the measured thumb axis towards its tip.
         const web = thumb ? 1 - THREE.MathUtils.smoothstep(station, 1, 1.4) : 0;
-        const width = radius * r + web * (cos > 0 ? 0.0018 : 0.0006);
-        const depth = radius * r * (sin > 0 ? 1.03 : 0.9) + 0.0007 * web;
+        // The Immersive Web generic hand has deep proximal pads and thinner
+        // nail beds; its distal thumb is deeper than it is wide.
+        const proximal = 1 - THREE.MathUtils.smoothstep(station, 0.4, 1.3);
+        const distal = THREE.MathUtils.smoothstep(station, 1.7, 2.65);
+        const width =
+          radius * r * (thumb ? 1 - 0.16 * distal : 1 + 0.06 * proximal) +
+          web * (cos > 0 ? 0.0018 : 0.0006);
+        const pad = sin > 0 ? 1.05 + 0.15 * proximal : 0.9 - 0.11 * distal;
+        const depth =
+          radius * r * (pad + (thumb ? 0.11 * distal : 0)) + 0.0007 * web;
         position
           .copy(center)
           .addScaledVector(x, cos * width)
@@ -432,8 +471,8 @@ export class RiggedHandModel {
     this.mesh = new THREE.SkinnedMesh(
       gloveGeometry(),
       new THREE.MeshStandardMaterial({
-        color: 0x8097b1,
-        roughness: 0.65,
+        color: 0xbaceda,
+        roughness: 0.8,
         metalness: 0,
       }),
     );
@@ -522,13 +561,17 @@ export class RiggedHandModel {
       !displayFiltered && dt > 0 && dt < 160 && this.previousHand === handedness
         ? 1 - Math.exp(-dt / 22)
         : 1;
+    // In the bind pose the fingers point up, the palm faces +Z, and the
+    // thumb is on the viewer's left: an anatomical left hand. Reflect the
+    // complete skin for a right hand so palm pads and winding follow it.
+    this.mesh.scale.x = handedness === "Right" ? -1 : 1;
     this.points.forEach((p, i) => {
       const z =
         metric && pixelsPerMetre > 0
           ? (metric[0].z! - metric[i].z!) * pixelsPerMetre
           : (wristZ - (image[i].z ?? wristZ)) * w;
       p.set(
-        (image[i].x - 0.5) * w,
+        (image[i].x - 0.5) * w * this.mesh.scale.x,
         (0.5 - image[i].y) * h,
         THREE.MathUtils.lerp(p.z, Number.isFinite(z) ? z : 0, depthBlend),
       );
@@ -551,9 +594,11 @@ export class RiggedHandModel {
   }
 }
 
-/** One transparent draw call per presented hand pose, registered to the AR view. */
+/** Composite the glove and capsule in the same depth buffer over the camera. */
 export class RiggedHandRenderer {
   private readonly model = new RiggedHandModel();
+  private ball?: THREE.Group;
+  private readonly tip = new THREE.Vector3();
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.OrthographicCamera(
     -1,
@@ -592,14 +637,29 @@ export class RiggedHandRenderer {
     points: readonly HandPoint[],
     world?: readonly HandPoint[],
     handedness?: string,
+    ball?: HandBallView,
   ) {
     const w = this.canvas.clientWidth,
       h = this.canvas.clientHeight;
     // Display poses already interpolate metric depth on the same timeline as XY.
     if (!this.model.pose(points, world, w, h, handedness, true)) {
-      this.clear();
+      if (ball) this.showBall(ball);
+      else this.clear();
       return false;
     }
+    this.model.mesh.visible = true;
+    this.render(w, h, ball);
+    return true;
+  }
+
+  showBall(ball: HandBallView) {
+    this.model.reset();
+    this.model.mesh.visible = false;
+    this.render(this.canvas.clientWidth, this.canvas.clientHeight, ball);
+  }
+
+  private render(w: number, h: number, view?: HandBallView) {
+    if (!w || !h) return;
     if (w !== this.width || h !== this.height) {
       this.width = w;
       this.height = h;
@@ -610,8 +670,28 @@ export class RiggedHandRenderer {
       this.camera.bottom = -h / 2;
       this.camera.updateProjectionMatrix();
     }
+    if (view) {
+      if (!this.ball) {
+        this.ball = createBall("standard");
+        this.ball.rotation.set(0.08, -0.18, -0.12);
+        this.scene.add(this.ball);
+      }
+      const ball = this.ball;
+      ball.visible = true;
+      ball.scale.setScalar(view.radiusPx / 0.3);
+      let z = 0;
+      if (view.held && this.model.mesh.visible) {
+        const bones = this.model.mesh.skeleton.bones;
+        const thumbZ = bones[4].getWorldPosition(this.tip).z;
+        const indexZ = bones[8].getWorldPosition(this.tip).z;
+        z = (thumbZ + indexZ) / 2 - view.radiusPx;
+      }
+      ball.position.set((view.x - 0.5) * w, (0.5 - view.y) * h, z);
+      ball.userData.setGlow(view.held ? 0.35 : 0);
+    } else if (this.ball) {
+      this.ball.visible = false;
+    }
     this.renderer.render(this.scene, this.camera);
-    return true;
   }
 
   clear() {
@@ -619,6 +699,7 @@ export class RiggedHandRenderer {
     this.renderer.clear();
   }
   dispose() {
+    if (this.ball) disposeScene(this.ball);
     this.model.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();

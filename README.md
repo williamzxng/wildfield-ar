@@ -1,11 +1,11 @@
 # Wildfield AR
 
-Move a rigged, wrist-length 3D glove with your own hand, or place Mossprout on the floor and use the glove in the same scene. Both modes use the phone's rear camera.
+Use your hand to pick up a floating capture ball, or place Mossprout on the floor and play with the ball in the same scene. Both modes use the phone's rear camera.
 
 ## Try it on Android
 
 1. Open [Wildfield AR](https://wildfield-ar.fengzeng256869.chatgpt.site) directly in Chrome. Tap **Track my hand** and allow camera access. This opens the hand camera directly.
-2. Start with one whole hand in view, from wrist to fingertips. Spread your fingers, curl them, turn your palm, then move it closer. The glove follows the detected hand and disappears when the hand leaves the frame.
+2. Start with your wrist and fingertips in view. Bring your thumb and index finger to the floating ball and pinch. The status changes to **Ball in hand**. Move it around, then open your fingers to leave it there. The ball stays within reach in the camera view when you take your hand out of frame.
 3. To include the creature, end the hand camera and tap **Place Mossprout**. Aim at a well-lit, textured patch of floor and move the phone slowly from side to side. Tap **Place here** when the ring appears. Hand tracking runs alongside placement.
 4. Tap **Reposition** to choose a new spot or **End AR** to close the camera. Placement lasts for the current session.
 
@@ -26,7 +26,9 @@ The direct hand camera samples the visible crop when the browser presents a new 
 
 Tap the hand status at the top of the camera view to see how many hand poses the detector finds per second and how often the glove updates. The panel also shows the camera dimensions, active detector, and reference hand test result. **Copy report** copies those readings locally for troubleshooting. The app uses an included reference hand image to check a detector that repeatedly misses and can switch to CPU inference when the check fails.
 
-Image-space landmarks keep the glove registered to the visible hand. Relative depth from the world landmarks drives wrist orientation and finger flexion. The slate-blue glove has a rounded palm, a padded thumb base and five articulated fingers. The first pose appears immediately. During movement, the glove interpolates the joints on display frames between camera observations. Absolute hand distance and elbow position are outside the detector's measurements. [MediaPipe Hand Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker?tab=Web)
+Image-space landmarks keep the soft blue glove registered to the visible hand. Relative depth from the world landmarks drives wrist orientation and finger flexion. The glove animates between camera observations. The rig uses the WebXR generic hand as a reference for joint proportions and deformation. [MediaPipe Hand Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker?tab=Web) · [WebXR hand model reference](https://developers.meta.com/vr/documentation/web/webxr-hands/)
+
+Only measured thumb and index positions can close or open a grip. Once held, the ball follows the displayed fingertips between observations. Opening the hand or losing tracking leaves it floating at its last displayed position.
 
 ## Development
 

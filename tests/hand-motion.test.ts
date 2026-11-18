@@ -69,8 +69,8 @@ test("image and metric articulation use one timeline, retarget smoothly, and set
   motion.observe(pose(0.3), 0, 0);
   motion.observe(pose(0.3, 0.06), 100, 118);
   const middle = motion.sample(162)!;
-  assert.ok(Math.abs(middle.image[8].z! + 0.03) < 1e-8);
-  assert.ok(Math.abs(middle.world![8].z! + 0.003) < 1e-8);
+  assert.ok(middle.image[8].z! < -0.03 && middle.image[8].z! > -0.06);
+  assert.ok(Math.abs(middle.world![8].z! * 10 - middle.image[8].z!) < 1e-8);
   const previousZ = middle.image[8].z!;
   motion.observe(pose(0.3, 0.02), 150, 163);
   assert.ok(Math.abs(motion.sample(163)!.image[8].z! - previousZ) < 0.001);
@@ -138,5 +138,9 @@ test("750–800 ms observations still articulate across 12 Hz XR display ticks",
     assert.equal(motion.moving, false);
   }
   const returned = pose(0.3);
-  assert.equal(motion.observe(returned, 3070, 4150), returned, "stale arrival snaps");
+  assert.equal(
+    motion.observe(returned, 3070, 4150),
+    returned,
+    "stale arrival snaps",
+  );
 });

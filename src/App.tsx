@@ -237,12 +237,15 @@ export default function App() {
             </div>
             <img
               className="welcome-sprite"
-              src="/field-glove.webp?v=2"
-              alt="Slate-blue articulated glove with a short wrist cuff"
+              src="/field-glove.webp?v=3"
+              alt="Soft light-blue articulated glove with a short wrist cuff"
             />
             <div className="launch-copy">
               <h1>Wildfield AR</h1>
-              <p>Bring your hand into view to move its 3D double.</p>
+              <p>
+                Pinch the floating ball to pick it up. Open your fingers to let
+                go.
+              </p>
               {message && (
                 <p className="floor-error" role="alert">
                   {message}
