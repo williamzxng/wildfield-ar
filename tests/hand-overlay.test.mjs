@@ -62,10 +62,22 @@ test("a visible XR session snapshots and rigs each fresh pose even when its docu
         : Reflect.deleteProperty(globalThis, key),
     );
   }
+  let displayCallback;
+  const sessionClock = {
+    requestAnimationFrame(callback) {
+      assert.equal(displayCallback, undefined);
+      displayCallback = callback;
+      return 1;
+    },
+    cancelAnimationFrame() {
+      displayCallback = undefined;
+    },
+  };
   const subject = new HandOverlay(
     Object.assign(new EventTarget(), { append() {} }),
     (status) => states.push(status),
     () => true,
+    sessionClock,
   );
   subject.renderer = {
     show: (...args) => poses.push(args),
@@ -161,10 +173,41 @@ test("a visible XR session snapshots and rigs each fresh pose even when its docu
   assert.ok(Math.abs(point.x - (x + 0.1 * w) / frame.width) < 1e-6);
   assert.ok(Math.abs(point.y - (y + 0.3 * h) / frame.height) < 1e-6);
   assert.ok(Math.abs(point.z - (-0.04 * w) / frame.width) < 1e-6);
-  subject.submit(frame, 1300);
+  subject.clear();
+  subject.submit(frame, 1100);
+  worker.reply(result);
+  subject.submit(frame, 1200);
+  const shifted = points.map((p) => ({ ...p, x: p.x + 0.06 }));
+  worker.reply({
+    ...result,
+    result: { ...result.result, landmarks: [shifted] },
+  });
+  assert.equal(poses.length, 3);
+  const draw = displayCallback;
+  displayCallback = undefined;
+  draw(performance.now() + 30);
+  assert.equal(poses.length, 4);
+  assert.ok(poses.at(-1)[0][8].x > points[8].x);
+  assert.ok(poses.at(-1)[0][8].x < shifted[8].x);
+  assert.ok(displayCallback, "XR display keeps stepping between inferences");
+  // A fast worker should take each 30 Hz camera frame. It must still drop
+  // new submissions while that frame is in flight.
+  for (let index = 0; index < 30; index++) {
+    const now = 1300 + (index * 1000) / 30;
+    assert.equal(subject.wantsFrame(now), true);
+    subject.submit(frame, now);
+    assert.equal(subject.wantsFrame(now + 100), false);
+    worker.reply(miss);
+  }
+  assert.equal(
+    displayCallback,
+    undefined,
+    "a missed hand stops pending motion",
+  );
+  subject.submit(frame, 2400);
   subject.dispose();
   worker.reply(result);
-  assert.equal(poses.length, 2);
+  assert.equal(poses.length, 4);
   assert.ok(removed && terminated);
   assert.equal(subject.wantsFrame(500), false);
 });

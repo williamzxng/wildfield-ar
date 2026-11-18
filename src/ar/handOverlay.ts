@@ -4,6 +4,7 @@ import type {
   HandLandmarkerOptions,
 } from "@mediapipe/tasks-vision";
 import { RiggedHandRenderer, type HandPoint } from "./riggedHand";
+import { HandMotion, type HandPose } from "./handMotion";
 
 export type HandTrackingStatus =
   | "loading"
@@ -17,6 +18,9 @@ export interface HandDiagnostics {
   frames: number;
   results: number;
   detections: number;
+  draws: number;
+  drawHz: number;
+  detectionHz: number;
   inferenceMs: number;
   input: string;
   status: HandTrackingStatus | null;
@@ -25,6 +29,9 @@ export interface HandDiagnostics {
 type Frame = HTMLCanvasElement | HTMLVideoElement | OffscreenCanvas | ImageData;
 type Registration = (point: HandPoint) => { x: number; y: number };
 type Crop = { x: number; y: number; width: number; height: number };
+// Allow for rounding and a little jitter in 30 Hz camera timestamps.
+const workerFrameInterval = 1000 / 30 - 2;
+const mainFrameInterval = 1000 / 15 - 2;
 type WorkerReply =
   | { type: "ready"; delegate: "CPU" | "GPU" }
   | { type: "result"; result: HandLandmarkerResult; delegate: "CPU" | "GPU" }
@@ -51,6 +58,8 @@ function sdkURL() {
 export class HandOverlay {
   private readonly canvas = document.createElement("canvas");
   private renderer?: RiggedHandRenderer;
+  private readonly motion = new HandMotion();
+  private displayFrame?: number;
   private worker?: Worker;
   private cpu?: HandLandmarker;
   private usingMain = false;
@@ -64,7 +73,7 @@ export class HandOverlay {
   private epoch = 0;
   private submittedEpoch = 0;
   private submittedTime = -Infinity;
-  private interval = 1000 / 16;
+  private interval = workerFrameInterval;
   private searchIndex = 0;
   private misses = 0;
   private focus?: { x: number; y: number };
@@ -85,12 +94,18 @@ export class HandOverlay {
     frames: 0,
     results: 0,
     detections: 0,
+    draws: 0,
+    drawHz: 0,
+    detectionHz: 0,
     inferenceMs: 0,
     input: "Waiting",
     status: null,
     selfTest: "Not run",
   };
   private reportTime = -Infinity;
+  private rateTime = 0;
+  private previousDraws = 0;
+  private previousDetections = 0;
   private noHandSince: number | null = null;
   private inputWasBitmap = false;
   private checking = false;
@@ -101,6 +116,7 @@ export class HandOverlay {
     private readonly host: HTMLElement,
     private readonly onStatus?: (status: HandTrackingStatus) => void,
     private readonly isVisible: () => boolean = () => !document.hidden,
+    private readonly displayClock: AnimationFrameProvider = window,
   ) {}
 
   start(): void {
@@ -186,7 +202,7 @@ export class HandOverlay {
       clearTimeout(this.workDeadline);
       this.cpu = detector;
       this.diagnostics.backend = "Main CPU";
-      this.interval = 100;
+      this.interval = mainFrameInterval;
       this.modelReady();
       if (this.diagnostics.selfTest === "Retrying on CPU")
         void this.checkDetector();
@@ -212,6 +228,19 @@ export class HandOverlay {
     const now = performance.now();
     if (!force && now - this.reportTime < 1000) return;
     this.reportTime = now;
+    const elapsed = now - this.rateTime;
+    const stats = this.diagnostics;
+    if (this.status !== "tracked" || elapsed >= 950) {
+      const scale =
+        this.status === "tracked" && elapsed > 0 ? 1000 / elapsed : 0;
+      stats.drawHz = Math.round((stats.draws - this.previousDraws) * scale);
+      stats.detectionHz = Math.round(
+        (stats.detections - this.previousDetections) * scale,
+      );
+      this.previousDraws = stats.draws;
+      this.previousDetections = stats.detections;
+      this.rateTime = now;
+    }
     this.host.dispatchEvent?.(
       new CustomEvent<HandDiagnostics>("wildfield-hand-diagnostics", {
         detail: { ...this.diagnostics, status: this.status ?? null },
@@ -569,9 +598,11 @@ export class HandOverlay {
     this.diagnostics.results++;
     this.diagnostics.inferenceMs = Math.round(elapsed);
     if (this.status === "loading") this.setStatus("searching");
-    this.interval = this.usingMain
-      ? Math.max(100, Math.min(500, elapsed * 3))
-      : Math.max(1000 / 16, Math.min(190, elapsed));
+    // A busy worker already rejects frames. Once it replies, take the next
+    // fresh camera sample. Leave time between synchronous main-thread calls
+    // for the display to present the glove and the camera background.
+    if (this.usingMain)
+      this.interval = Math.max(mainFrameInterval, Math.min(500, elapsed * 3));
     const points = result.landmarks[0];
     if (
       points?.length !== 21 ||
@@ -580,6 +611,9 @@ export class HandOverlay {
           Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z),
       )
     ) {
+      // Freeze the glove through a single missed detection. Its last measured
+      // velocity is no longer evidence for where the hand is going.
+      this.stopMotion();
       this.noHandSince ??= now;
       this.misses++;
       if (this.misses >= (this.searchIndex ? 2 : 3)) {
@@ -619,17 +653,27 @@ export class HandOverlay {
     const mapped = this.register
       ? visible.map((p) => ({ ...p, ...this.register!(p) }))
       : visible;
-    try {
-      this.renderer ??= new RiggedHandRenderer(this.canvas);
-      this.renderer.show(
-        mapped,
-        result.worldLandmarks[0],
-        result.handedness[0]?.[0]?.categoryName,
-      );
-    } catch {
-      this.fail("render-unavailable");
-      return;
-    }
+    const world = result.worldLandmarks[0];
+    const snap = this.motion.observe(
+      {
+        image: mapped,
+        world:
+          world?.length === 21 &&
+          world.every(
+            (p) =>
+              Number.isFinite(p.x) &&
+              Number.isFinite(p.y) &&
+              Number.isFinite(p.z),
+          )
+            ? world
+            : undefined,
+        handedness: result.handedness[0]?.[0]?.categoryName,
+      },
+      this.submittedTime,
+      now,
+    );
+    if (snap && !this.draw(snap)) return;
+    this.scheduleDisplay();
     this.lastSeen = now;
     this.blackSince = -Infinity;
     this.setStatus("tracked");
@@ -638,6 +682,39 @@ export class HandOverlay {
       () => this.hide(),
       Math.min(1200, Math.max(350, 3 * elapsed)),
     );
+  }
+
+  private draw(pose: HandPose) {
+    try {
+      this.renderer ??= new RiggedHandRenderer(this.canvas);
+      if (this.renderer.show(pose.image, pose.world, pose.handedness))
+        this.diagnostics.draws++;
+      return true;
+    } catch {
+      this.fail("render-unavailable");
+      return false;
+    }
+  }
+
+  private scheduleDisplay() {
+    if (this.motion.moving && this.displayFrame === undefined) {
+      this.displayFrame = this.displayClock.requestAnimationFrame(this.display);
+    }
+  }
+
+  private display = (now: number) => {
+    this.displayFrame = undefined;
+    if (this.disposed || !this.isVisible()) return;
+    const pose = this.motion.sample(now);
+    if (pose && this.draw(pose)) this.scheduleDisplay();
+  };
+
+  private stopMotion() {
+    if (this.displayFrame !== undefined) {
+      this.displayClock.cancelAnimationFrame(this.displayFrame);
+      this.displayFrame = undefined;
+    }
+    this.motion.reset();
   }
 
   clear(): void {
@@ -650,6 +727,7 @@ export class HandOverlay {
 
   private hide(): void {
     clearTimeout(this.expire);
+    this.stopMotion();
     if (this.status === "tracked") {
       this.renderer?.clear();
       this.setStatus("searching");
@@ -685,6 +763,7 @@ export class HandOverlay {
 
   dispose(): void {
     this.disposed = true;
+    this.stopMotion();
     clearTimeout(this.pendingCPUFrame);
     clearTimeout(this.expire);
     clearTimeout(this.frameDeadline);

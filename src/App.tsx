@@ -237,8 +237,8 @@ export default function App() {
             </div>
             <img
               className="welcome-sprite"
-              src="/field-glove.webp"
-              alt="Mint-green articulated glove with a short wrist cuff"
+              src="/field-glove.webp?v=2"
+              alt="Slate-blue articulated glove with a short wrist cuff"
             />
             <div className="launch-copy">
               <h1>Wildfield AR</h1>

@@ -59,6 +59,7 @@ export class CameraFeed {
           facingMode: { ideal: "environment" },
           width: { ideal: 1280 },
           height: { ideal: 720 },
+          frameRate: { ideal: 30 },
         },
       });
       // The permission prompt can resolve after this view has been closed or replaced.

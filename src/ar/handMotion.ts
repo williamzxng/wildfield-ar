@@ -1,0 +1,197 @@
+import type { HandPoint } from "./riggedHand";
+
+export interface HandPose {
+  image: readonly HandPoint[];
+  world?: readonly HandPoint[];
+  handedness?: string;
+}
+
+const palmJoints = [0, 5, 9, 13, 17];
+const buffer = () => Array.from({ length: 21 }, () => ({ x: 0, y: 0, z: 0 }));
+
+// Only suppress subpixel image tremor and submillimetre metric noise. Compare
+// with the last filtered observation so deliberate slow motion can accumulate.
+function filtered(
+  points: readonly HandPoint[],
+  previous: readonly HandPoint[],
+  noise: number,
+) {
+  let changed = false;
+  const result = points.map((p, i) => {
+    const before = previous[i];
+    const dx = p.x - before.x,
+      dy = p.y - before.y,
+      dz = (p.z ?? 0) - (before.z ?? 0);
+    const distance = Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz));
+    if (distance <= noise) return before;
+    changed = true;
+    const amount = Math.min(1, (distance - noise) / (3 * noise));
+    if (amount === 1) return p;
+    return {
+      x: before.x + dx * amount,
+      y: before.y + dy * amount,
+      z: (before.z ?? 0) + dz * amount,
+    };
+  });
+  return changed ? result : previous;
+}
+
+function blendPoints(
+  from: readonly HandPoint[],
+  to: readonly HandPoint[],
+  output: HandPoint[],
+  t: number,
+  leadX = 0,
+  leadY = 0,
+) {
+  for (let i = 0; i < to.length; i++) {
+    const a = from[i],
+      b = to[i],
+      p = output[i];
+    p.x = a.x + (b.x + leadX - a.x) * t;
+    p.y = a.y + (b.y + leadY - a.y) * t;
+    p.z = (a.z ?? 0) + ((b.z ?? 0) - (a.z ?? 0)) * t;
+  }
+}
+
+/** Retarget the camera-registered pose on inference, skin it on display frames. */
+export class HandMotion {
+  private observed?: HandPose;
+  private shown?: HandPose;
+  private readonly fromImage = buffer();
+  private readonly fromWorld = buffer();
+  private readonly displayImage = buffer();
+  private readonly displayWorld = buffer();
+  private readonly displayPose: HandPose = { image: this.displayImage };
+  private captured = -Infinity;
+  private received = -Infinity;
+  private displayedAt = -Infinity;
+  private transitionStart = 0;
+  private duration = 0;
+  private velocityX = 0;
+  private velocityY = 0;
+  private leadX = 0;
+  private leadY = 0;
+
+  get moving() {
+    return this.duration > 0;
+  }
+
+  reset() {
+    this.shown = this.observed = undefined;
+    this.velocityX =
+      this.velocityY =
+      this.leadX =
+      this.leadY =
+      this.duration =
+        0;
+  }
+
+  /** A new track is immediately visible. Continuous tracks start from the
+   * last displayed position, even if the next observation arrived early. */
+  observe(pose: HandPose, captured: number, now: number): HandPose | undefined {
+    const last = this.observed;
+    const interval = captured - this.captured;
+    const previousArrival = this.received;
+    this.captured = captured;
+    this.received = now;
+    const wrist = pose.image[0];
+    const palmLength = Math.hypot(
+      wrist.x - pose.image[9].x,
+      wrist.y - pose.image[9].y,
+    );
+    const jump =
+      last && Math.hypot(wrist.x - last.image[0].x, wrist.y - last.image[0].y);
+    if (
+      !last ||
+      !this.shown ||
+      interval <= 0 ||
+      interval > 650 ||
+      now - previousArrival > 650 ||
+      last.handedness !== pose.handedness ||
+      !!last.world !== !!pose.world ||
+      (jump !== undefined && jump > Math.max(0.18, palmLength * 1.6))
+    ) {
+      this.reset();
+      this.displayedAt = now;
+      this.observed = this.shown = pose;
+      return pose;
+    }
+
+    const image = filtered(pose.image, last.image, 0.0007);
+    const world =
+      pose.world && last.world
+        ? filtered(pose.world, last.world, 0.0004)
+        : undefined;
+    // Predict only coherent palm translation. Using the same small offset
+    // for every joint preserves the measured wrist roll and finger lengths.
+    let vx = 0,
+      vy = 0;
+    for (const i of palmJoints) {
+      vx += image[i].x - last.image[i].x;
+      vy += image[i].y - last.image[i].y;
+    }
+    vx /= palmJoints.length * interval;
+    vy /= palmJoints.length * interval;
+    const speed = Math.hypot(vx, vy);
+    const oldSpeed = Math.hypot(this.velocityX, this.velocityY);
+    const aligned =
+      vx * this.velocityX + vy * this.velocityY > 0.8 * oldSpeed * speed;
+    const distance = aligned
+      ? Math.min(
+          Math.min(speed, oldSpeed) * Math.min(45, interval * 0.45),
+          palmLength * 0.15,
+          0.025,
+        )
+      : 0;
+    const leadX = distance ? (vx / speed) * distance : 0;
+    const leadY = distance ? (vy / speed) * distance : 0;
+    this.velocityX = vx;
+    this.velocityY = vy;
+    if (
+      image === last.image &&
+      world === last.world &&
+      leadX === this.leadX &&
+      leadY === this.leadY
+    ) {
+      // An unchanged observation must not restart the active transition.
+      return;
+    }
+
+    // The previous curve can still move on the display tick that coincides
+    // with a result. Advance by at most one frame before retargeting it.
+    const from =
+      this.sample(Math.min(now, this.displayedAt + 1000 / 60)) ?? this.shown;
+    this.leadX = leadX;
+    this.leadY = leadY;
+    this.observed = { image, world, handedness: pose.handedness };
+    from.image.forEach((p, i) => Object.assign(this.fromImage[i], p));
+    from.world?.forEach((p, i) => Object.assign(this.fromWorld[i], p));
+    this.transitionStart = now;
+    this.duration = Math.max(12, Math.min(96, interval * 0.88));
+    this.displayPose.world = world ? this.displayWorld : undefined;
+    this.displayPose.handedness = pose.handedness;
+  }
+
+  sample(now: number): HandPose | undefined {
+    if (!this.observed || !this.moving) return;
+    const t = Math.max(
+      0,
+      Math.min(1, (now - this.transitionStart) / this.duration),
+    );
+    blendPoints(
+      this.fromImage,
+      this.observed.image,
+      this.displayImage,
+      t,
+      this.leadX,
+      this.leadY,
+    );
+    if (this.observed.world)
+      blendPoints(this.fromWorld, this.observed.world, this.displayWorld, t);
+    if (t === 1) this.duration = 0;
+    this.displayedAt = now;
+    this.shown = this.displayPose;
+    return this.shown;
+  }
+}

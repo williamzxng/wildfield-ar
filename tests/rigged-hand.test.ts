@@ -24,6 +24,43 @@ function close(a: number, b: number) {
   assert.ok(Math.abs(a - b) < 1e-5, a + " != " + b);
 }
 
+test("the thumb web and all four knuckle saddles form one closed glove skin", () => {
+  const { rig } = fixture();
+  try {
+    const geometry = rig.mesh.geometry;
+    const count = geometry.getAttribute("position").count;
+    const neighbors = Array.from({ length: count }, () => new Set<number>());
+    const directedEdges = new Set<number>();
+    const faces = geometry.index!.array;
+    for (let i = 0; i < faces.length; i += 3) {
+      for (let j = 0; j < 3; j++) {
+        const from = faces[i + j],
+          to = faces[i + ((j + 1) % 3)];
+        assert.ok(
+          !directedEdges.has(from * count + to),
+          "duplicate or folded seam",
+        );
+        directedEdges.add(from * count + to);
+        neighbors[from].add(to);
+      }
+    }
+    for (const edge of directedEdges) {
+      const from = Math.floor(edge / count),
+        to = edge % count;
+      assert.ok(
+        directedEdges.has(to * count + from),
+        "opening in the glove surface",
+      );
+    }
+    const connected = new Set([0]);
+    for (const v of connected)
+      for (const next of neighbors[v]) connected.add(next);
+    assert.equal(connected.size, count, "a finger is detached from the palm");
+  } finally {
+    rig.dispose();
+  }
+});
+
 test("a skinned palm, five joint chains, and a short cuff register to all 21 camera landmarks", () => {
   const { rig, joints } = fixture();
   try {

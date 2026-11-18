@@ -7,11 +7,13 @@ test("camera callbacks and the playback counter independently keep moving video 
     count = 0,
     callback,
     monitor,
+    monitorDelay,
     cancelled = false;
   for (const [key, value] of Object.entries({
     window: {
-      setInterval(fn) {
+      setInterval(fn, delay) {
         monitor = fn;
+        monitorDelay = delay;
         return 2;
       },
       clearInterval() {
@@ -56,11 +58,13 @@ test("camera callbacks and the playback counter independently keep moving video 
   now = 550;
   count++;
   monitor();
+  assert.ok(monitorDelay <= 34, "sample fresh fallback frames at camera speed");
   now = 650;
   monitor(); // A frozen decoded frame must not be processed twice.
   now = 685;
   count++;
   callback(now);
+  assert.ok(monitorDelay > 100, "use a slower watchdog with healthy callbacks");
   assert.deepEqual(times, [30, 60, 550, 685]);
   stop();
   callback(800);

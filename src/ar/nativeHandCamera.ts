@@ -46,6 +46,7 @@ export class NativeHandCamera {
   private readingSince: number | undefined;
   private useAsyncRead = true;
   private lastSyncRead = -Infinity;
+  private syncReadInterval = 1000 / 15;
   private closed = false;
   private generation = 0;
   private imageData?: ImageData;
@@ -63,6 +64,7 @@ export class NativeHandCamera {
       overlay,
       report,
       () => this.session.visibilityState === "visible",
+      this.session,
     );
     this.hands.start();
     this.session.addEventListener("visibilitychange", this.visibility);
@@ -91,7 +93,8 @@ export class NativeHandCamera {
         if (now - this.readingSince < 3500) return;
         this.switchToSyncRead();
       }
-      if (!this.useAsyncRead && now - this.lastSyncRead < 100) return;
+      if (!this.useAsyncRead && now - this.lastSyncRead < this.syncReadInterval)
+        return;
       if (!this.hands.wantsFrame(now)) return;
       // The Three XR manager only updates its cache on frames with a local
       // world pose. Read this viewer-space frame directly from the XR binding.
@@ -125,6 +128,7 @@ export class NativeHandCamera {
           // On some WebGL drivers a PBO fence can remain pending despite new
           // camera textures. Use a bounded-rate synchronous read for this session.
           this.lastSyncRead = now;
+          const readStarted = performance.now();
           const gl = renderer.getContext() as WebGL2RenderingContext;
           gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
           renderer.readRenderTargetPixels(
@@ -134,6 +138,10 @@ export class NativeHandCamera {
             width,
             height,
             this.pixels,
+          );
+          this.syncReadInterval = Math.max(
+            1000 / 15 - 2,
+            Math.min(250, (performance.now() - readStarted) * 4),
           );
           this.hands.submit(imageData, now);
           return;

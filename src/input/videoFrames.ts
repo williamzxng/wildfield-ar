@@ -11,6 +11,15 @@ export function watchCameraFrames(
   let lastCallback = -Infinity;
   let lastFrameCount = -1;
   let lastTime = -1;
+  let monitor: number | undefined;
+  let polling = false;
+
+  function setPolling(enabled: boolean) {
+    if (monitor !== undefined && polling === enabled) return;
+    polling = enabled;
+    window.clearInterval(monitor);
+    monitor = window.setInterval(checkProgress, enabled ? 1000 / 30 : 200);
+  }
 
   function decodedFrames() {
     const quality = video.getVideoPlaybackQuality?.();
@@ -20,6 +29,7 @@ export function watchCameraFrames(
   function presented(now: number) {
     if (!active) return;
     lastCallback = now;
+    setPolling(false);
     lastFrameCount = decodedFrames();
     lastTime = video.currentTime;
     // The callback itself signals a new frame. A live stream's media clock
@@ -31,8 +41,11 @@ export function watchCameraFrames(
   if (typeof video.requestVideoFrameCallback === "function") {
     lastCallback = performance.now();
     callback = video.requestVideoFrameCallback(presented);
+    setPolling(false);
+  } else {
+    setPolling(true);
   }
-  const monitor = window.setInterval(() => {
+  function checkProgress() {
     const now = performance.now();
     if (
       !active ||
@@ -42,13 +55,14 @@ export function watchCameraFrames(
       now - lastCallback < 450
     )
       return;
+    setPolling(true);
     const count = decodedFrames();
     const time = video.currentTime;
     if (count > 0 ? count === lastFrameCount : time === lastTime) return;
     lastFrameCount = count;
     lastTime = time;
     onFrame(now);
-  }, 100);
+  }
 
   return () => {
     active = false;

@@ -32,6 +32,8 @@ export function HandTrackingDetails({ root, label, mode }: Props) {
     ["Camera samples", snapshot ? String(snapshot.frames) : "—"],
     ["Frames processed", snapshot ? String(snapshot.results) : "—"],
     ["Hand detections", snapshot ? String(snapshot.detections) : "—"],
+    ["Glove updates", snapshot ? snapshot.drawHz + " / sec" : "—"],
+    ["Tracked poses", snapshot ? snapshot.detectionHz + " / sec" : "—"],
     [
       "Last inference",
       snapshot?.inferenceMs ? Math.round(snapshot.inferenceMs) + " ms" : "—",

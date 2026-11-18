@@ -8,11 +8,11 @@ export interface HandPoint {
 }
 
 const digits = [
-  { name: "thumb", base: 1, radius: 0.0104 },
-  { name: "index", base: 5, radius: 0.0096 },
-  { name: "middle", base: 9, radius: 0.0101 },
-  { name: "ring", base: 13, radius: 0.0092 },
-  { name: "little", base: 17, radius: 0.0079 },
+  { name: "thumb", base: 1, radius: 0.014 },
+  { name: "index", base: 5, radius: 0.0107 },
+  { name: "middle", base: 9, radius: 0.0111 },
+  { name: "ring", base: 13, radius: 0.0103 },
+  { name: "little", base: 17, radius: 0.0089 },
 ] as const;
 
 // A relaxed, open glove in metres. Every joint uses MediaPipe's landmark index.
@@ -125,183 +125,282 @@ jointFrames(bindPoints, bindFrames);
 
 function gloveGeometry() {
   const vertices: number[] = [],
-    colors: number[] = [],
     indices: number[] = [];
   const bones: number[] = [],
     weights: number[] = [];
-  const skinColor = new THREE.Color(0x72b89d);
-  const panelColor = new THREE.Color(0xbbd8b5);
-  const seamColor = new THREE.Color(0x457968);
-  const cuffColor = new THREE.Color(0x315850);
-  const trimColor = new THREE.Color(0xd9b365);
-  const clay = new THREE.Color();
-  const vertex = (
-    p: THREE.Vector3,
-    color: THREE.Color,
-    a: number,
-    b = a,
-    t = 0,
-    c = a,
-    s = 0,
-  ) => {
+  const vertex = (p: THREE.Vector3, a: number, b = a, t = 0, c = a, s = 0) => {
     const id = vertices.length / 3;
     vertices.push(p.x, p.y, p.z);
-    colors.push(color.r, color.g, color.b);
     bones.push(a, b, c, 0);
     weights.push(1 - t - s, t, s, 0);
     return id;
   };
+  const quad = (a: number, b: number, c: number, d: number) => {
+    indices.push(a, b, d, d, b, c);
+  };
   const join = (lower: number[], upper: number[]) => {
     for (let i = 0; i < lower.length; i++) {
       const next = (i + 1) % lower.length;
-      indices.push(
-        lower[i],
-        upper[i],
-        lower[next],
-        lower[next],
-        upper[i],
-        upper[next],
-      );
+      quad(lower[i], upper[i], upper[next], lower[next]);
     }
   };
-  const cap = (ring: number[], center: number, top: boolean) => {
-    for (let i = 0; i < ring.length; i++) {
-      const next = (i + 1) % ring.length;
-      if (top) indices.push(center, ring[next], ring[i]);
-      else indices.push(center, ring[i], ring[next]);
-    }
-  };
-  // A shaped palm and short flared wrist. Its upper edge follows the knuckle
-  // arc and binds to the metacarpal heads; the wrist remains on the root bone.
+
+  // A closed shell, from the rolled wrist edge through the five fingertips.
+  // Leave sockets in the palm for each digit so the thumb web and knuckle
+  // saddles stay connected through opposition, flexion and changes of view.
   const palmRows = [
-    [-0.034, 0.026, 0.016],
-    [-0.031, 0.027, 0.017],
-    [-0.027, 0.027, 0.0175],
-    [-0.024, 0.026, 0.017],
-    [-0.014, 0.025, 0.016],
-    [-0.009, 0.0235, 0.014],
-    [0.001, 0.0225, 0.0135],
-    [0.019, 0.03, 0.0155],
-    [0.031, 0.034, 0.017],
-    [0.04, 0.036, 0.017],
-    [0.05, 0.0375, 0.0165],
-    [0.057, 0.038, 0.016],
-    [0.066, 0.038, 0.013],
-    [0.072, 0.037, 0.009],
-    [0.078, 0.035, 0.004],
+    // Height, half width at the side rails, half depth (metres).
+    [-0.034, 0.025, 0.017],
+    [-0.032, 0.027, 0.0185],
+    [-0.026, 0.027, 0.0185],
+    [-0.023, 0.0263, 0.0178],
+    [-0.009, 0.0238, 0.0165],
+    [0.001, 0.0236, 0.0168],
+    [0.009, 0.0258, 0.0182], // lower thumb socket
+    [0.016, 0.028, 0.0192],
+    [0.024, 0.0303, 0.0204],
+    [0.033, 0.0328, 0.021],
+    [0.042, 0.0343, 0.0203],
+    [0.05, 0.0352, 0.0185],
+    [0.057, 0.0356, 0.0165], // upper thumb socket
+    [0.064, 0.0357, 0.0155],
+    [0.073, 0.0351, 0.0126],
+    [0.078, 0.0348, 0.0098],
   ];
-  let last: number[] = [];
-  for (const [y, rx, rz] of palmRows) {
-    const ring: number[] = [];
-    for (let side = 0; side < 32; side++) {
-      const angle = (2 * Math.PI * side) / 32;
-      const cos = Math.cos(angle),
-        sin = Math.sin(angle);
-      const x = Math.sign(cos) * Math.abs(cos) ** 0.8 * rx;
-      const z = Math.sign(sin) * Math.abs(sin) ** 0.8 * rz;
+  const socketBottom = 6,
+    socketTop = 12;
+  const sections = 6;
+  const columns = sections * 4;
+  const rows = palmRows.map(([y, rx, rz], row) => {
+    const front: number[] = [],
+      back: number[] = [];
+    const taper = THREE.MathUtils.smoothstep(y, 0.029, 0.078);
+    // The upper row rises over each metacarpal head and dips into the webs.
+    const point = (u: number, face: number, edge = false) => {
+      // Open the side socket across the thenar pad. Its soft tissue fans
+      // across the palm, farther on the palm side than on the back.
+      const socket =
+        row > socketBottom && row < socketTop
+          ? Math.sin(
+              (Math.PI * (row - socketBottom)) / (socketTop - socketBottom),
+            )
+          : 0;
+      const inset = socket * ((1 - u) / 2) ** 2 * (face > 0 ? 0.014 : 0.007);
+      const x = u * (rx + (edge ? 0.003 : 0)) + inset;
       let left = 0;
       while (left < 2 && x > bindPoints[knuckles[left + 1]].x) left++;
       const a = bindPoints[knuckles[left]],
         b = bindPoints[knuckles[left + 1]];
       const mix = THREE.MathUtils.clamp((x - a.x) / (b.x - a.x), 0, 1);
-      const taper = THREE.MathUtils.clamp((y - 0.03) / 0.046, 0, 1);
-      const height = y + taper * (THREE.MathUtils.lerp(a.y, b.y, mix) - 0.076);
-      const heel =
-        0.005 *
-        Math.exp(-(((x + 0.019) / 0.014) ** 2 + ((y - 0.026) / 0.021) ** 2));
-      const ridge = 0.0015 * Math.cos(mix * 2 * Math.PI) * taper;
-      const color =
-        y <= -0.014 ? (y === -0.027 ? trimColor : cuffColor) : skinColor;
-      clay.copy(color);
-      if (y > 0.001) clay.lerp(panelColor, Math.abs(sin) * taper * 0.14);
-      ring.push(
-        vertex(
-          position.set(x, height, z + sin * (heel + ridge)),
-          clay,
-          0,
-          21 + left,
-          taper * (1 - mix),
-          22 + left,
-          taper * mix,
-        ),
+      const scallop = Math.cos((u + 1) * 4 * Math.PI);
+      const height =
+        y +
+        taper *
+          (THREE.MathUtils.lerp(a.y, b.y, mix) - 0.078 - 0.0028 * scallop);
+      const shape = Math.sqrt(1 - 0.81 * Math.abs(u + inset / rx) ** 3);
+      // The thenar and hypothenar pads taper into a shallow central hollow.
+      const thenar = Math.exp(
+        -(((x + 0.019) / 0.014) ** 2 + ((y - 0.027) / 0.026) ** 2),
       );
+      const heel = Math.exp(
+        -(((x - 0.021) / 0.014) ** 2 + ((y - 0.026) / 0.027) ** 2),
+      );
+      const depth =
+        face * (rz * shape + (face > 0 ? 0.0058 * thenar + 0.0026 * heel : 0)) +
+        THREE.MathUtils.lerp(a.z, b.z, mix) * taper;
+      position.set(x, height, depth);
+      // Let the side of the palm travel with the thumb metacarpal.
+      if (u < -0.45 && row <= socketTop) {
+        const thumb =
+          (1 + Math.cos((Math.PI * (y - 0.03)) / 0.031)) *
+          0.5 *
+          THREE.MathUtils.smoothstep(-u, 0.45, 1) *
+          (y > 0 ? 0.64 : 0);
+        return vertex(position, 0, 21, taper, 1, thumb * (1 - taper));
+      }
+      return vertex(
+        position,
+        0,
+        21 + left,
+        taper * (1 - mix),
+        22 + left,
+        taper * mix,
+      );
+    };
+    for (let col = 0; col <= columns; col++) {
+      const u = (2 * col) / columns - 1;
+      front.push(point(u, 1));
+      back.push(point(u, -1));
     }
-    if (last.length) join(last, ring);
-    else cap(ring, vertex(position.set(0, y, 0), cuffColor, 0), false);
-    last = ring;
-  }
-  cap(last, vertex(position.set(0, 0.074, 0), skinColor, 22, 23, 0.43), true);
-
-  // Each digit is a continuous, tapered surface. Joint rings share weights
-  // across neighboring bones, preserving the bend between phalanges.
-  const rows = [
-    [-0.46, 0.38],
-    [-0.26, 0.79],
-    [0, 1],
-    [0.22, 1.01],
-    [0.62, 0.94],
-    [0.74, 0.91],
-    [0.85, 0.92],
-    [0.94, 0.94],
-    [1, 0.94],
-    [1.12, 0.91],
-    [1.22, 0.88],
-    [1.65, 0.8],
-    [1.83, 0.79],
-    [1.94, 0.82],
-    [2, 0.84],
-    [2.15, 0.8],
-    [2.27, 0.78],
-    [2.5, 0.76],
-    [2.68, 0.72],
-    [2.86, 0.61],
-    [2.96, 0.39],
-    [2.99, 0.2],
+    const radial =
+      row <= socketBottom || row >= socketTop ? point(-1, 0, true) : -1;
+    const ulnar = point(1, 0, true);
+    return { front, back, radial, ulnar };
+  });
+  const wrist = rows[0];
+  const rim = [
+    wrist.ulnar,
+    ...[...wrist.front].reverse(),
+    wrist.radial,
+    ...wrist.back,
   ];
-  for (const { base, radius } of digits) {
-    last = [];
-    for (const [u, r] of rows) {
-      const segment = THREE.MathUtils.clamp(Math.floor(u), 0, 2);
-      const i = base + segment;
-      const t = u - segment;
+  const heel = vertex(position.set(0, palmRows[0][0], 0), 0);
+  for (let i = 0; i < rim.length; i++)
+    indices.push(heel, rim[i], rim[(i + 1) % rim.length]);
+  for (let row = 1; row < rows.length; row++) {
+    const lo = rows[row - 1],
+      hi = rows[row];
+    for (let col = 0; col < columns; col++) {
+      quad(lo.front[col + 1], hi.front[col + 1], hi.front[col], lo.front[col]);
+      quad(lo.back[col], hi.back[col], hi.back[col + 1], lo.back[col + 1]);
+    }
+    quad(lo.ulnar, hi.ulnar, hi.front[columns], lo.front[columns]);
+    quad(lo.back[columns], hi.back[columns], hi.ulnar, lo.ulnar);
+    if (row <= socketBottom || row > socketTop) {
+      quad(lo.front[0], hi.front[0], hi.radial, lo.radial);
+      quad(lo.radial, hi.radial, hi.back[0], lo.back[0]);
+    }
+  }
+
+  const thumbRows = rows.slice(socketBottom, socketTop + 1);
+  const thumbSocket = [
+    thumbRows.at(-1)!.radial,
+    ...[...thumbRows].reverse().map((row) => row.front[0]),
+    thumbRows[0].radial,
+    ...thumbRows.map((row) => row.back[0]),
+  ];
+  const top = rows.at(-1)!;
+  const webs = [top.radial];
+  for (let i = 1; i < 4; i++) {
+    const v = top.front[i * sections] * 3;
+    position.set(vertices[v], vertices[v + 1] - 0.002, vertices[v + 2] - 0.009);
+    webs.push(vertex(position, 20 + i, 21 + i, 0.5));
+  }
+  webs.push(top.ulnar);
+  const junctions = new Set([
+    ...thumbSocket,
+    ...top.front,
+    ...top.back,
+    ...webs,
+  ]);
+  const bridgeRoot = new THREE.Vector3();
+
+  // Broad proximal pads narrow towards rounded terminal pads. The thumb
+  // emerges at its MCP from the full span of the side socket.
+  const profile = [
+    [0.17, 0.92],
+    [0.32, 0.95],
+    [0.64, 0.91],
+    [0.85, 0.89],
+    [1.0, 0.92],
+    [1.14, 0.9],
+    [1.4, 0.86],
+    [1.74, 0.8],
+    [2.0, 0.82],
+    [2.18, 0.79],
+    [2.49, 0.77],
+    [2.67, 0.74],
+    [2.81, 0.66],
+    [2.92, 0.48],
+    [2.98, 0.24],
+  ];
+  for (const [digit, { base, radius }] of digits.entries()) {
+    const thumb = digit === 0;
+    const start = (digit - 1) * sections,
+      end = digit * sections;
+    let last = thumb
+      ? thumbSocket
+      : [
+          webs[digit],
+          ...top.front.slice(start, end + 1).reverse(),
+          webs[digit - 1],
+          ...top.back.slice(start, end + 1),
+        ];
+    for (const [u, r] of profile) {
+      if (thumb && u < 0.64) continue;
+      const bridge = thumb && u < 1;
+      const station = bridge ? 1 : u;
+      const segment = Math.floor(station);
+      const i = base + segment,
+        t = station - segment;
       const center = bindPoints[i].clone().lerp(bindPoints[i + 1], t);
-      const frame = bindFrames[i];
-      const x = new THREE.Vector3().setFromMatrixColumn(frame, 0).normalize();
-      const z = new THREE.Vector3().setFromMatrixColumn(frame, 2).normalize();
-      const ring: number[] = [];
-      const prev = segment
-        ? i - 1
-        : base === 1
-          ? 0
-          : 21 + knuckles.indexOf(base);
-      const adjacent = t < 0.18 ? prev : Math.min(base + 2, i + 1);
+      const x = new THREE.Vector3()
+        .setFromMatrixColumn(bindFrames[i], 0)
+        .normalize();
+      const z = new THREE.Vector3()
+        .setFromMatrixColumn(bindFrames[i], 2)
+        .normalize();
+      const prev = segment ? i - 1 : thumb ? 0 : 20 + digit;
+      const adjacent = t < 0.2 ? prev : Math.min(base + 2, i + 1);
       const blend =
-        t < 0.18
-          ? THREE.MathUtils.clamp(0.5 * (1 - t / 0.18), 0, 1)
-          : 0.5 * THREE.MathUtils.clamp((t - 0.78) / 0.22, 0, 1);
-      for (let side = 0; side < 12; side++) {
-        const angle = (2 * Math.PI * side) / 12;
+        t < 0.2
+          ? 0.5 * (1 - t / 0.2)
+          : 0.5 * THREE.MathUtils.smoothstep(t, 0.75, 1);
+      const ring: number[] = [];
+      for (let side = 0; side < last.length; side++) {
+        const angle = (2 * Math.PI * side) / last.length;
         const cos = Math.cos(angle),
           sin = Math.sin(angle);
+        // Widen the inner edge of the first thumb segment into a pliable
+        // web, then converge to the measured thumb axis towards its tip.
+        const web = thumb ? 1 - THREE.MathUtils.smoothstep(station, 1, 1.4) : 0;
+        const width = radius * r + web * (cos > 0 ? 0.0018 : 0.0006);
+        const depth = radius * r * (sin > 0 ? 1.03 : 0.9) + 0.0007 * web;
         position
           .copy(center)
-          .addScaledVector(x, cos * radius * r)
-          .addScaledVector(z, sin * radius * r * 0.85);
-        const pad = (u >= 0.85 && u <= 1.12) || (u >= 1.94 && u <= 2.15);
-        const seam = u === 0.74 || u === 1.83;
-        clay
-          .copy(skinColor)
-          .lerp(
-            seam ? seamColor : panelColor,
-            (seam ? 0.77 : pad ? 0.8 : u >= 2.5 ? 0.98 : 0.06) * sin * sin,
+          .addScaledVector(x, cos * width)
+          .addScaledVector(z, sin * depth);
+        if (bridge) {
+          const root = thumbSocket[side] * 3;
+          const travel = (u - 0.42) / 0.58;
+          position.lerp(bridgeRoot.fromArray(vertices, root), 1 - travel);
+          // Round the fleshy base into the MCP rather than pinching the wrist.
+          position.z += 0.0035 * Math.sin(travel * Math.PI) * sin;
+          ring.push(
+            vertex(
+              position,
+              1,
+              2,
+              travel * 0.5,
+              cos > 0 ? 21 : 0,
+              (1 - travel) * 0.38,
+            ),
           );
-        ring.push(vertex(position, clay, i, adjacent, blend));
+        } else {
+          ring.push(vertex(position, i, adjacent, blend));
+        }
       }
-      if (last.length) join(last, ring);
-      else cap(ring, vertex(center, skinColor, i), false);
+      join(last, ring);
+      if (thumb ? u <= 1 : u <= 0.32) for (const v of ring) junctions.add(v);
       last = ring;
     }
-    cap(last, vertex(bindPoints[base + 3], skinColor, base + 3), true);
+    const tip = vertex(bindPoints[base + 3], base + 3);
+    for (let i = 0; i < last.length; i++)
+      indices.push(tip, last[(i + 1) % last.length], last[i]);
+  }
+  // Relax only the socket transitions in bind space, preserving tip and
+  // wrist positions and avoiding a hard edge at the base of each finger.
+  const neighbors = new Map(
+    Array.from(junctions, (v) => [v, new Set<number>()]),
+  );
+  for (let f = 0; f < indices.length; f += 3) {
+    for (let j = 0; j < 3; j++) {
+      neighbors.get(indices[f + j])?.add(indices[f + ((j + 1) % 3)]);
+    }
+  }
+  for (let pass = 0; pass < 3; pass++) {
+    const previous = vertices.slice();
+    for (const [v, adjacent] of neighbors) {
+      for (let k = 0; k < 3; k++) {
+        let sum = 0;
+        for (const n of adjacent) sum += previous[3 * n + k];
+        vertices[3 * v + k] = THREE.MathUtils.lerp(
+          previous[3 * v + k],
+          sum / adjacent.size,
+          0.5,
+        );
+      }
+    }
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setIndex(indices);
@@ -309,7 +408,6 @@ function gloveGeometry() {
     "position",
     new THREE.Float32BufferAttribute(vertices, 3),
   );
-  geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
   geometry.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(bones, 4));
   geometry.setAttribute(
     "skinWeight",
@@ -334,9 +432,9 @@ export class RiggedHandModel {
     this.mesh = new THREE.SkinnedMesh(
       gloveGeometry(),
       new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        roughness: 0.77,
-        metalness: 0.04,
+        color: 0x8097b1,
+        roughness: 0.65,
+        metalness: 0,
       }),
     );
     this.mesh.name = "Wrist glove";
@@ -374,6 +472,7 @@ export class RiggedHandModel {
     w: number,
     h: number,
     handedness?: string,
+    displayFiltered = false,
   ): boolean {
     if (
       image.length !== 21 ||
@@ -420,7 +519,7 @@ export class RiggedHandModel {
     const now = performance.now(),
       dt = now - this.lastPose;
     const depthBlend =
-      dt > 0 && dt < 160 && this.previousHand === handedness
+      !displayFiltered && dt > 0 && dt < 160 && this.previousHand === handedness
         ? 1 - Math.exp(-dt / 22)
         : 1;
     this.points.forEach((p, i) => {
@@ -452,7 +551,7 @@ export class RiggedHandModel {
   }
 }
 
-/** One transparent draw call per detected hand pose, registered to the AR view. */
+/** One transparent draw call per presented hand pose, registered to the AR view. */
 export class RiggedHandRenderer {
   private readonly model = new RiggedHandModel();
   private readonly scene = new THREE.Scene();
@@ -477,15 +576,15 @@ export class RiggedHandRenderer {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setClearColor(0, 0);
     this.camera.position.z = 5000;
-    const key = new THREE.DirectionalLight(0xfff1d5, 2.2);
+    const key = new THREE.DirectionalLight(0xfff9f2, 2.2);
     key.position.set(-2, 3, 4);
-    const rim = new THREE.DirectionalLight(0xd7ffe9, 1.45);
+    const rim = new THREE.DirectionalLight(0xe2edff, 1.45);
     rim.position.set(2, 1, -2);
     this.scene.add(
       this.model.mesh,
       key,
       rim,
-      new THREE.HemisphereLight(0xe4fff4, 0x5d7868, 1.25),
+      new THREE.HemisphereLight(0xf1f6ff, 0x687482, 1.25),
     );
   }
 
@@ -496,9 +595,10 @@ export class RiggedHandRenderer {
   ) {
     const w = this.canvas.clientWidth,
       h = this.canvas.clientHeight;
-    if (!this.model.pose(points, world, w, h, handedness)) {
+    // Display poses already interpolate metric depth on the same timeline as XY.
+    if (!this.model.pose(points, world, w, h, handedness, true)) {
       this.clear();
-      return;
+      return false;
     }
     if (w !== this.width || h !== this.height) {
       this.width = w;
@@ -511,6 +611,7 @@ export class RiggedHandRenderer {
       this.camera.updateProjectionMatrix();
     }
     this.renderer.render(this.scene, this.camera);
+    return true;
   }
 
   clear() {
