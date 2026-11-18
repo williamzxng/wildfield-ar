@@ -37,7 +37,7 @@ export const throwThresholds = {
 };
 
 export const captureRules = {
-  base: { standard: 0.45, advanced: 0.65, premium: 0.85 },
+  base: { standard: 0.75, advanced: 0.85, premium: 0.9 },
   bonus: { normal: 0, soft: 0, fast: 0.05, curve: 0.1 },
   center: 0.1,
   maximum: 0.95,

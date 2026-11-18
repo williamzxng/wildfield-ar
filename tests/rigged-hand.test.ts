@@ -79,6 +79,23 @@ test("the wrist supports the thumb heel and the first web has two skin surfaces"
       surface(new Vector3(x, y, -1), back).z;
     assert.ok(thickness(0, 0) > 0.037);
     assert.ok(thickness(-0.041, 0.056) > 0.003);
+    // In a palm-on view the free edge of the web should dip between
+    // its two insertions, including the thinner skin against the index.
+    const edgeHeight = (x: number) => {
+      const ray = new Raycaster(new Vector3(x, 0, 1), front);
+      let inside = 0.05,
+        outside = 0.063;
+      for (let step = 0; step < 8; step++) {
+        const y = (inside + outside) / 2;
+        ray.ray.origin.y = y;
+        if (ray.intersectObject(rig.mesh).length) inside = y;
+        else outside = y;
+      }
+      return inside;
+    };
+    const saddle = edgeHeight(-0.043);
+    assert.ok(edgeHeight(-0.049) - saddle > 0.002, "flat thumb-side web");
+    assert.ok(edgeHeight(-0.038) - saddle > 0.001, "flat index-side web");
   } finally {
     rig.dispose();
   }
@@ -201,7 +218,7 @@ test("the thumb-index web bends without folding back as the thumb opposes a curl
         new Vector3().fromBufferAttribute(geometry.attributes.position, i),
     );
     const inSaddle = (p: Vector3) =>
-      p.x >= -0.042 && p.x <= -0.031 && p.y >= 0.049 && p.y <= 0.059;
+      p.x >= -0.049 && p.x <= -0.031 && p.y >= 0.049 && p.y <= 0.065;
     const normal = (a: Vector3, b: Vector3, c: Vector3) =>
       b.clone().sub(a).cross(c.clone().sub(a)).normalize();
     const thumb = [

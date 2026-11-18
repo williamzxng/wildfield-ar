@@ -9,9 +9,11 @@ import {
 } from "../src/game/encounter.ts";
 
 test("capture probabilities combine tier, throw style and central hit, capped at 95 percent", () => {
-  assert.equal(captureChance("standard", "normal", false), 0.45);
-  assert.equal(captureChance("advanced", "curve", true), 0.85);
-  assert.equal(captureChance("standard", "fast", true), 0.6);
+  assert.equal(captureChance("standard", "normal", false), 0.75);
+  assert.equal(captureChance("advanced", "normal", false), 0.85);
+  assert.equal(captureChance("premium", "normal", false), 0.9);
+  assert.equal(captureChance("standard", "fast", true), 0.9);
+  assert.equal(captureChance("standard", "curve", false), 0.85);
   assert.equal(captureChance("premium", "curve", true), 0.95);
 });
 
@@ -115,7 +117,7 @@ test("a central throw enters absorption, lands, shakes three times and stays cap
     "success",
   ]);
   assert.deepEqual(r.shakes, [1, 2, 3]);
-  assert.equal(r.game.probability, 0.55);
+  assert.equal(r.game.probability, 0.85);
 });
 test("a failed capture escapes on its preselected shake and re-arms the encounter", () => {
   for (const [roll, expected] of [
@@ -149,10 +151,10 @@ test("encounter ignores new grabs in flight and reset clears motion", () => {
 test("normal probability mode uses the selected ball and center hit for the decision at impact", () => {
   const target = { x: 0, y: 0.82, z: 0 };
   assert.ok(
-    run(target, "auto", () => 0.57, "standard").phases.includes("escaped"),
+    run(target, "auto", () => 0.88, "standard").phases.includes("escaped"),
   );
   assert.ok(
-    run(target, "auto", () => 0.57, "advanced").phases.includes("success"),
+    run(target, "auto", () => 0.88, "advanced").phases.includes("success"),
   );
 });
 
