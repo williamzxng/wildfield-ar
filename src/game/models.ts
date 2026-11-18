@@ -479,162 +479,201 @@ export function createMonster(): THREE.Group {
   return monster;
 }
 
-const seedPodColors = {
+const ballStyles = {
   standard: {
-    shadow: "#095955",
-    jade: "#36bbaa",
-    vein: "#bcf6cb",
-    core: "#edac43",
+    shell: "#dc4236",
+    accent: "#f67552",
+    rim: "#b8b3a0",
+    light: "#f1fff1",
   },
   advanced: {
-    shadow: "#164e65",
-    jade: "#54a6b7",
-    vein: "#b7f2ed",
-    core: "#f6b878",
+    shell: "#2873bd",
+    accent: "#ef7256",
+    rim: "#a9c7ce",
+    light: "#c4faff",
   },
   premium: {
-    shadow: "#444059",
-    jade: "#977eac",
-    vein: "#f6dfbe",
-    core: "#f4ba55",
+    shell: "#303b3b",
+    accent: "#edc566",
+    rim: "#c5a161",
+    light: "#fff1b2",
   },
 };
 
-/** The three husks spiral around a warm seed. Their veins are part of the skin,
- * so the compact AR model needs only one draw per moving part. */
+/** A front-facing capsule, radius 0.30. setOpen() and setGlow() both take 0…1. */
 export function createBall(
   tier: BallTier = "standard",
   compact = false,
 ): THREE.Group {
   const ball = new THREE.Group();
   ball.name = tier + " capsule";
-  const palette = seedPodColors[tier];
-  const radius = 0.3;
-  const heart = paint(palette.core, 0.35, 0.17);
-  heart.emissive.set(palette.core);
-  const seed = oval(
+  const style = ballStyles[tier];
+  const white = paint("#f1eedb", 0.34, 0.09);
+  const shell = paint(style.shell, 0.25, tier === "premium" ? 0.46 : 0.25);
+  const rubber = paint("#2c3436", 0.53, 0.19);
+  const rim = paint(style.rim, 0.28, 0.6);
+  const accent = paint(style.accent, 0.28, tier === "premium" ? 0.66 : 0.28);
+  const button = paint("#eeeede", 0.24, 0.14);
+  button.emissive.set(style.light);
+  button.emissiveIntensity = 0.035;
+  const radius = 0.3,
+    gap = 0.019;
+  const segments = compact ? 24 : 56;
+  const stacks = compact ? 12 : 26;
+  const end = Math.acos(gap / radius);
+  const bottom = mesh(
     ball,
-    [0, -0.002, 0],
-    [radius * 0.93, radius * 0.98, radius * 0.93],
-    heart,
-    undefined,
-    compact ? 18 : 32,
-  );
-  seed.name = "Amber seed";
-  const enamel = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.34,
-    metalness: 0.14,
-    side: THREE.DoubleSide,
-  });
-  const shadow = color(palette.shadow),
-    jade = color(palette.jade),
-    vein = color(palette.vein);
-  const positions: number[] = [],
-    colors: number[] = [],
-    indices: number[] = [];
-  const rows = compact ? 18 : 32;
-  // Place vertices along the narrow raised midrib as well as across the broad husk.
-  // Follow each vein with a column of vertices so its curve stays continuous
-  // even on the compact mesh, where a vein is narrower than a regular quad.
-  function branch(t: number, base: number, reach: number) {
-    const along = THREE.MathUtils.clamp((t - base) / 0.34, 0, 1);
-    const center =
-      0.59 + reach * (0.11 + 0.89 * Math.sin((along * Math.PI) / 2));
-    const width = Math.min(
-      0.042 * (1 - 0.68 * along),
-      Math.abs(center - 0.59) * 0.34,
-    );
-    const strength =
-      THREE.MathUtils.smoothstep(t, base - 0.05, base) * (1 - along * along);
-    return { center, width, strength };
-  }
-  const sector = (Math.PI * 2) / 3;
-  for (let row = 0; row <= rows; row++) {
-    const t = row / rows;
-    const latitude = -1.51 + 2.96 * t;
-    const sin = Math.sin(latitude),
-      cos = Math.cos(latitude);
-    const bow = Math.sin(Math.PI * t);
-    const twist = -0.7 + t * 1.5 + 0.2 * Math.sin(2 * Math.PI * t);
-    const left = branch(t, 0.31, -0.4),
-      right = branch(t, 0.47, 0.32);
-    const l = left.center,
-      r = right.center;
-    const columns = [
+    new THREE.SphereGeometry(
+      radius,
+      segments,
+      stacks,
       0,
-      l * 0.24,
-      l * 0.48,
-      l * 0.72,
-      l - left.width,
-      l,
-      l + left.width,
-      (l + 0.59) / 2,
-      0.576,
-      0.59,
-      0.604,
-      (0.59 + r) / 2,
-      r - right.width,
-      r,
-      r + right.width,
-      r + (1 - r) * 0.35,
-      r + (1 - r) * 0.68,
-      1,
-    ];
-    for (let col = 0; col < columns.length; col++) {
-      const u = columns[col];
-      const longitude = twist + (u - 0.5) * (sector - 0.128 - 0.07 * bow);
-      const rib = Math.max(0, 1 - Math.abs(u - 0.59) / 0.071) * bow;
-      const broad = Math.sin(Math.PI * u);
-      const radial =
-        radius * cos * (0.981 - 0.035 * sin + 0.015 * broad + 0.018 * rib);
-      positions.push(
-        radial * Math.sin(longitude),
-        radius * sin + 0.26,
-        radial * Math.cos(longitude),
-      );
-      const surface = blend(shadow, jade, 0.14 + 0.6 * t + 0.22 * broad);
-      const leafVeins = Math.max(
-        rib,
-        col === 5 ? left.strength * 0.85 : 0,
-        col === 13 ? right.strength * 0.78 : 0,
-      );
-      surface.lerp(vein, leafVeins * 0.92 + 0.11 * t * t);
-      colors.push(surface.r, surface.g, surface.b);
-      if (row < rows && col + 1 < columns.length) {
-        const a = row * columns.length + col,
-          b = a + columns.length;
-        indices.push(a, a + 1, b, a + 1, b + 1, b);
+      Math.PI * 2,
+      Math.PI - end,
+      end,
+    ),
+    white,
+  );
+  bottom.name = "Lower shell";
+  const hinge = group(ball, [0, 0, -0.263]);
+  hinge.name = "Lid hinge";
+  const lid = group(hinge, [0, 0, 0.263]);
+  const upper = mesh(
+    lid,
+    new THREE.SphereGeometry(radius, segments, stacks, 0, Math.PI * 2, 0, end),
+    shell,
+  );
+  upper.name = "Upper shell";
+
+  function disc(
+    parent: THREE.Object3D,
+    y: number,
+    r: number,
+    thickness: number,
+    material: Paint,
+  ) {
+    const m = mesh(
+      parent,
+      new THREE.CylinderGeometry(r, r, thickness, segments),
+      material,
+    );
+    m.position.y = y;
+    return m;
+  }
+  const edge = Math.sqrt(radius * radius - gap * gap);
+  disc(ball, -0.013, edge * 0.995, 0.024, rubber);
+  disc(lid, 0.013, edge * 0.995, 0.024, rubber);
+  disc(ball, -0.022, edge * 1.001, 0.0055, rim);
+  disc(lid, 0.022, edge * 1.001, 0.0055, rim);
+  // Shallow domes keep each open half finished on the inside.
+  oval(
+    ball,
+    [0, -0.003, 0],
+    [radius * 0.89, 0.028, radius * 0.89],
+    rubber,
+    undefined,
+    compact ? 12 : 36,
+  );
+  oval(
+    lid,
+    [0, 0.003, 0],
+    [radius * 0.89, 0.022, radius * 0.89],
+    rubber,
+    undefined,
+    compact ? 12 : 36,
+  );
+  const hingePin = mesh(
+    ball,
+    new THREE.CylinderGeometry(0.03, 0.03, 0.13, 24),
+    rim,
+  );
+  hingePin.rotation.z = Math.PI / 2;
+  hingePin.position.set(0, 0, -0.279);
+
+  // Angular paint inlays lie directly on the curved enamel.
+  function inlay(
+    sign: number,
+    from: number,
+    to: number,
+    halfWidth: number,
+    offset: (t: number) => number,
+  ) {
+    const pos: number[] = [],
+      normals: number[] = [],
+      ids: number[] = [];
+    const steps = 28,
+      strips = 5;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps,
+        lat = THREE.MathUtils.lerp(from, to, t);
+      const center = sign * offset(t);
+      for (let j = 0; j <= strips; j++) {
+        const lon = center + ((2 * j) / strips - 1) * halfWidth;
+        const r = radius + 0.0011;
+        const x = Math.sin(lon) * Math.cos(lat),
+          y = Math.sin(lat),
+          z = Math.cos(lon) * Math.cos(lat);
+        pos.push(r * x, r * y, r * z);
+        normals.push(x, y, z);
+        if (i < steps && j < strips) {
+          const a = i * (strips + 1) + j,
+            b = a + strips + 1;
+          ids.push(a, a + 1, b, a + 1, b + 1, b);
+        }
       }
     }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+    g.setIndex(ids);
+    mesh(lid, g, accent);
   }
-  const husk = new THREE.BufferGeometry();
-  husk.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  husk.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-  husk.setIndex(indices);
-  husk.computeVertexNormals();
-
-  const petals: THREE.Mesh[] = [];
-  for (let i = 0; i < 3; i++) {
-    const socket = group(ball, [0, -0.26, 0]);
-    socket.rotation.y = i * sector - 0.46;
-    const petal = mesh(socket, husk, enamel);
-    petal.name = "Spiral husk " + (i + 1);
-    petals.push(petal);
+  for (const sign of [-1, 1]) {
+    if (tier === "advanced") {
+      inlay(
+        sign,
+        0.078,
+        1.27,
+        0.125,
+        (t) => 0.83 - 0.28 * Math.sin(t * Math.PI),
+      );
+    } else if (tier === "premium") {
+      inlay(sign, 0.22, 1.38, 0.09, (t) => 0.19 + 0.97 * t);
+      inlay(sign, 0.15, 0.79, 0.025, (t) => 0.45 + 0.66 * t);
+    }
   }
-  ball.userData.setOpen = (fraction: number) => {
-    const opening = THREE.MathUtils.clamp(fraction, 0, 1);
-    for (const petal of petals) petal.rotation.x = opening * 0.98;
-    // The seed contracts as the husks open to leave room for the capture effect.
-    seed.scale.set(
-      radius * (0.93 - 0.57 * opening),
-      radius * (0.98 - 0.57 * opening),
-      radius * (0.93 - 0.57 * opening),
+  const latch = group(ball, [0, 0, 0.283]);
+  function buttonDisc(
+    r: number,
+    thickness: number,
+    z: number,
+    material: Paint,
+  ) {
+    const item = mesh(
+      latch,
+      new THREE.CylinderGeometry(r, r, thickness, compact ? 20 : 48),
+      material,
     );
+    item.rotation.x = Math.PI / 2;
+    item.position.z = z;
+  }
+  buttonDisc(0.093, 0.052, 0.003, rubber);
+  buttonDisc(0.071, 0.017, 0.032, rim);
+  buttonDisc(0.057, 0.015, 0.042, rubber);
+  oval(
+    latch,
+    [0, 0, 0.05],
+    [0.047, 0.047, 0.014],
+    button,
+    undefined,
+    compact ? 12 : 36,
+  ).name = "Button light";
+  ball.userData.setOpen = (fraction: number) => {
+    hinge.rotation.x = -THREE.MathUtils.clamp(fraction, 0, 1) * 1.85;
   };
   ball.userData.setGlow = (amount: number) => {
-    heart.emissiveIntensity = 0.18 + 1.45 * THREE.MathUtils.clamp(amount, 0, 1);
+    button.emissiveIntensity =
+      0.035 + THREE.MathUtils.clamp(amount, 0, 1) * 2.35;
   };
-  ball.userData.setGlow(0);
   return ball;
 }

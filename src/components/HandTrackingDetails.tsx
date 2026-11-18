@@ -77,11 +77,11 @@ export function HandTrackingDetails({ root, label, mode }: Props) {
       <summary
         className="hand-indicator"
         aria-label={
-          (holdingBall ? "Pod in hand" : label) + ", tracking details"
+          (holdingBall ? "Ball in hand" : label) + ", tracking details"
         }
       >
         <Hand size={15} aria-hidden />
-        <span role="status">{holdingBall ? "Pod in hand" : label}</span>
+        <span role="status">{holdingBall ? "Ball in hand" : label}</span>
         <ChevronDown size={13} aria-hidden />
       </summary>
       <div className="tracking-panel">

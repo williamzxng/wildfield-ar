@@ -61,7 +61,7 @@ function setup(t: TestContext, random = 0) {
   return { field, cam, aim, update, phases };
 }
 
-test("one capture pod stays registered as the camera moves", (t) => {
+test("one Poké Ball stays registered as the camera moves", (t) => {
   const { field, cam, update, phases } = setup(t);
   const original = field.targets(width, height);
   assert.deepEqual(
@@ -186,6 +186,44 @@ test("magnet, carry and launch share one mesh and radius, with a grounded shadow
   assert.deepEqual(mesh.scale, scale);
 });
 
+test("a palm-locked shell follows wrist and camera rotations and launches from its displayed orientation", (t) => {
+  const { field, cam, update } = setup(t);
+  const shell = field.root.getObjectByName("standard capsule")!;
+  const [target] = field.targets(width, height);
+  const inCamera = () =>
+    cam
+      .getWorldQuaternion(new THREE.Quaternion())
+      .invert()
+      .multiply(shell.getWorldQuaternion(new THREE.Quaternion()));
+  const before = inCamera();
+  const palm = new THREE.Quaternion().setFromEuler(
+    new THREE.Euler(0.42, -0.36, 0.12),
+  );
+  field.grab(target.kind, target.x, target.y);
+  field.move(0.5, 0.5, undefined, palm);
+  assert.ok(
+    before.angleTo(inCamera()) < 1e-6,
+    "grabbing must not turn the button",
+  );
+  const turn = new THREE.Quaternion().setFromEuler(
+    new THREE.Euler(-0.31, 0.67, 0.44),
+  );
+  field.move(0.5, 0.5, undefined, turn.clone().multiply(palm));
+  const expected = turn.multiply(before);
+  assert.ok(inCamera().angleTo(expected) < 1e-6);
+  cam.rotateZ(0.28);
+  cam.updateMatrixWorld();
+  field.root.parent!.rotateY(-0.18);
+  update();
+  assert.ok(
+    inCamera().angleTo(expected) < 1e-6,
+    "the grip tracks the active viewer and floor transforms",
+  );
+  const lastHeld = shell.quaternion.clone();
+  field.release(0.5, 0.5, flick);
+  assert.ok(shell.quaternion.angleTo(lastHeld) < 1e-6);
+});
+
 test("a short directed flick released below Mossprout captures and celebrates once", (t) => {
   const { field, aim, update, phases } = setup(t);
   const [selected] = field.targets(width, height);
@@ -237,11 +275,11 @@ test("a short directed flick released below Mossprout captures and celebrates on
 
 test("a straight-out flick from a low, off-center palm carries forward to Mossprout", (t) => {
   const { field, aim, update, phases } = setup(t);
-  const [pod] = field.targets(width, height);
+  const [ball] = field.targets(width, height);
   const target = aim();
   const x = target.x + 0.17,
     y = target.y + 0.32;
-  field.grab(pod.kind, pod.x, pod.y);
+  field.grab(ball.kind, ball.x, ball.y);
   field.move(x, y);
   for (let i = 0; i < 10; i++) update();
   const mesh = field.root.getObjectByName("standard capsule")!;

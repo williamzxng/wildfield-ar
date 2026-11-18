@@ -1,12 +1,12 @@
 # Wildfield AR
 
-Place Mossprout on the floor, pick up a sea-glass seed pod, and flick it toward the creature. The rear camera tracks the floor and your hand in the same encounter.
+Place Mossprout on the floor, pick up a red-and-white Poké Ball, and flick it toward the creature. The rear camera tracks the floor and your hand in the same encounter.
 
 ## Try it on Android
 
 1. Open [Wildfield AR](https://wildfield-ar.fengzeng256869.chatgpt.site) in Android Chrome. Tap **Place Mossprout** and allow camera access. Aim at a textured patch of floor and tap **Place here** when the ring appears.
-2. One seed pod appears in front of Mossprout. Bring your thumb and index finger near it in the camera view and pinch. You can also approach with your fingers already pinched. The pod draws toward your fingers and settles into your palm.
-3. Keep Mossprout in view, flick your hand away from the phone, and open your fingers. This works even when your palm barely moves across the screen. Opening a still hand sets the pod down. On a hit the pod opens, absorbs Mossprout, lands and shakes. A catch ends with a flourish. A miss or escape gives you another try.
+2. Pinch near the ball, or reach over it with an open hand and curl your fingers to pick it up. It draws toward your hand and settles in your palm. The ball stays attached as you relax or adjust your grip.
+3. To throw, flick your hand toward Mossprout and open your fingers. This works even when your palm barely moves across the screen. On a hit the ball opens, absorbs Mossprout, lands, and shakes. A miss or escape gives you another try.
 4. After a catch, tap **Catch another** to play again at the same spot. **Reposition** lets you choose a new floor location. **Track my hand** on the opening screen is a separate practice mode with one floating ball.
 
 Android Chrome uses WebXR hit testing when available. Native floor tracking requires an ARCore-supported phone with Google Play Services for AR installed and enabled. If native startup fails, tapping **Place Mossprout** again starts a camera-based world tracking session. On mobile browsers without immersive AR the app tries this camera path directly. [Google's WebXR requirements](https://developers.google.com/ar/develop/webxr/requirements)
@@ -28,7 +28,7 @@ Tap the hand status at the top of the camera view to see how many hand poses the
 
 Image-space landmarks keep the white glove registered to the visible hand. Relative depth from the world landmarks drives wrist orientation and finger flexion. The glove animates between camera observations. The rig uses the WebXR generic hand as a reference for joint proportions and deformation. [MediaPipe Hand Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker?tab=Web) · [WebXR hand model reference](https://developers.meta.com/vr/documentation/web/webxr-hands/)
 
-Measured thumb and index positions open and close the grip. Once caught, the pod follows the wrist and knuckles between observations. Floor mode measures changes in projected palm size as well as motion across the screen to launch the pod through the anchored scene. Tracking loss cancels a grip.
+The wrist and knuckles position the ball in the palm. A flick paired with opening the hand releases the ball. The throw detector measures changes in palm size as well as movement across the screen. Briefly losing sight of the fingers preserves the grip. Sustained hand loss returns the ball to the floor.
 
 ## Development
 

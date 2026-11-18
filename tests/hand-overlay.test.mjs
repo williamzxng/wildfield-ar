@@ -54,7 +54,7 @@ test("a missed floor-camera sample preserves a grip briefly and prolonged loss s
   points[0].y += 0.1;
   points[5].x -= 0.08;
   points[17].x += 0.08;
-  const read = (time, detected) => {
+  const read = (time, detected, side = "Right") => {
     const delta = time - clock;
     clock = time;
     t.mock.timers.tick(delta);
@@ -63,7 +63,7 @@ test("a missed floor-camera sample preserves a grip briefly and prolonged loss s
     subject.accept({
       landmarks: detected ? [points] : [],
       worldLandmarks: [],
-      handedness: [[{ categoryName: "Right" }]],
+      handedness: [[{ categoryName: side }]],
     });
   };
   read(50, true);
@@ -72,12 +72,29 @@ test("a missed floor-camera sample preserves a grip briefly and prolonged loss s
   read(330, false);
   assert.ok(cleared > 0, "hide the old glove during motion blur");
   assert.equal(canceled, 0, "a single miss must not lose the picked-up ball");
-  read(435, true);
+  read(435, true, "Left");
   assert.equal(subject.ball.holding, true);
+  assert.equal(
+    subject.previousPalm.side,
+    "Right",
+    "a label flip on the same wrist keeps both rig and grip on the original hand",
+  );
+  read(510, true);
   clock += 1500;
   t.mock.timers.tick(1500);
   assert.equal(canceled, 1);
   assert.equal(thrown, 0, "expiry is never a release gesture");
+  read(2065, true);
+  read(2130, true);
+  assert.ok(subject.ball.holding);
+  for (const point of points) point.x -= 0.47;
+  read(2200, true, "Left");
+  assert.equal(
+    subject.ball.holding,
+    false,
+    "a different hand entering elsewhere does not inherit the grip",
+  );
+  assert.equal(canceled, 2);
 });
 
 test("a visible XR session snapshots and rigs each fresh pose even when its document is hidden", (t) => {

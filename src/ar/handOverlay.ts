@@ -63,6 +63,7 @@ export class HandOverlay {
   private renderer?: RiggedHandRenderer;
   private readonly motion = new HandMotion();
   private readonly ball: HandBall | CatchGesture;
+  private previousPalm?: { side?: string; wrist: HandPoint; middle: HandPoint };
   private readonly sharedARScene: boolean;
   private displayFrame?: number;
   private displayedPose?: HandPose;
@@ -643,8 +644,7 @@ export class HandOverlay {
       if (this.status === "tracked" && now - this.lastSeen > 160) {
         // A fast flick can blur a frame just before the fingers open. Clear
         // the glove, but let the existing grip deadline cover that gap.
-        if (this.ball instanceof CatchGesture && this.ball.holding)
-          this.renderer?.clear();
+        if (this.ball.holding) this.renderer?.clear();
         else this.hide();
       }
       if (
@@ -697,7 +697,10 @@ export class HandOverlay {
         )
           ? world
           : undefined,
-      handedness: result.handedness[0]?.[0]?.categoryName,
+      handedness: this.trackedSide(
+        mapped,
+        result.handedness[0]?.[0]?.categoryName,
+      ),
     };
     const changed = this.ball.observe(
       pose,
@@ -713,7 +716,7 @@ export class HandOverlay {
     this.blackSince = -Infinity;
     this.setStatus("tracked");
     clearTimeout(this.expire);
-    const holding = this.ball instanceof CatchGesture && this.ball.holding;
+    const holding = this.ball.holding;
     const grace = holding
       ? Math.max(520, 2.6 * resultGap)
       : Math.max(350, 2 * resultGap);
@@ -721,6 +724,30 @@ export class HandOverlay {
       () => this.hide(),
       Math.min(maxHandGapMs, Math.max(grace, 3 * elapsed)),
     );
+  }
+
+  private trackedSide(image: HandPoint[], detected?: string) {
+    const last = this.previousPalm;
+    let side = detected ?? last?.side;
+    if (this.ball.holding && last?.side && detected && detected !== last.side) {
+      // The label can flip as a curled palm rotates edge-on. A continuous
+      // wrist and middle knuckle still belong to the hand that picked up the ball.
+      const width = this.canvas.clientWidth,
+        height = this.canvas.clientHeight;
+      const distance = (a: HandPoint, b: HandPoint) =>
+        Math.hypot((a.x - b.x) * width, (a.y - b.y) * height);
+      const reach = Math.max(
+        0.12 * Math.min(width, height),
+        distance(last.wrist, last.middle),
+      );
+      if (
+        distance(last.wrist, image[0]) <= reach &&
+        distance(last.middle, image[9]) <= reach
+      )
+        side = last.side;
+    }
+    this.previousPalm = { side, wrist: image[0], middle: image[9] };
+    return side;
   }
 
   private draw(pose: HandPose, checkProjectionOnly = false) {
@@ -821,6 +848,7 @@ export class HandOverlay {
 
   private hide(): void {
     clearTimeout(this.expire);
+    this.previousPalm = undefined;
     this.stopMotion();
     this.ball.lose();
     this.diagnostics.ballHeld = false;

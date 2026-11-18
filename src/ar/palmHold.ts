@@ -1,4 +1,4 @@
-import { Vector3 } from "three";
+import { Matrix4, Quaternion, Vector3 } from "three";
 import type { HandPoint } from "./riggedHand";
 
 const baselines = [
@@ -13,6 +13,18 @@ const wrist = new Vector3(),
 const along = new Vector3(),
   across = new Vector3(),
   normal = new Vector3();
+const basis = new Matrix4();
+
+/** Preserve the shell's existing orientation the instant the palm takes it. */
+export function followPalm(
+  shell: Quaternion,
+  palm: Quaternion,
+  offset?: Quaternion,
+) {
+  offset ??= palm.clone().invert().multiply(shell);
+  shell.multiplyQuaternions(palm, offset);
+  return offset;
+}
 
 /** Fit the relative metric depths to the same image scale as the glove. */
 export function pixelsPerMetre(
@@ -59,16 +71,28 @@ export function palmHold(
   joint(little, 17);
   across.subVectors(little, index);
   joint(along, 9).sub(wrist);
-  normal.crossVectors(across, along).normalize();
+  normal.crossVectors(across, along);
+  const stablePlane =
+    normal.lengthSq() > 0.0025 * across.lengthSq() * along.lengthSq();
+  normal.normalize();
   if (handedness === "Right") normal.negate();
   // The palm pad rises above the joint plane. Seat the sphere slightly
   // into that pad so curled fingers can wrap around its front and sides.
   const lift = 0.16 * along.length() + 0.72 * radius;
+  const rotation = stablePlane
+    ? new Quaternion().setFromRotationMatrix(
+        basis.makeBasis(
+          across.crossVectors(along, normal).normalize(),
+          along.normalize(),
+          normal,
+        ),
+      )
+    : undefined;
   const knuckles = index
     .add(little)
     .add(joint(across, 9))
     .add(joint(along, 13))
     .multiplyScalar(0.25);
   wrist.lerp(knuckles, 0.58).addScaledVector(normal, lift);
-  return { x: wrist.x / width, y: -wrist.y / height, depth: wrist.z };
+  return { x: wrist.x / width, y: -wrist.y / height, depth: wrist.z, rotation };
 }

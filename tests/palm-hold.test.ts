@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Matrix4, Vector3 } from "three";
+import { Euler, Matrix4, Quaternion, Vector3 } from "three";
 import { palmHold } from "../src/ar/palmHold";
 
 const width = 390,
   height = 844,
   radius = 24;
-function seat(points: Vector3[], hand: string, metric = true) {
+function socket(points: Vector3[], hand: string, metric = true) {
   const world = points.map((p) => ({
     x: p.x / 1200,
     y: -p.y / 1200,
@@ -17,7 +17,7 @@ function seat(points: Vector3[], hand: string, metric = true) {
     y: 0.7 - p.y / height,
     z: -p.z / width,
   }));
-  const held = palmHold(
+  return palmHold(
     image,
     width,
     height,
@@ -25,6 +25,9 @@ function seat(points: Vector3[], hand: string, metric = true) {
     hand,
     metric ? world : undefined,
   );
+}
+function seat(points: Vector3[], hand: string, metric = true) {
+  const held = socket(points, hand, metric);
   return new Vector3(
     (held.x - 0.5) * width,
     (0.7 - held.y) * height,
@@ -55,6 +58,22 @@ test("the sphere sits in the palm hollow and stays there as the pinching fingert
   points[4].set(-75, 80, 16);
   points[8].set(-46, 184, -3);
   assert.ok(center.distanceTo(seat(points, "Left")) < 1e-8);
+});
+
+test("both palms turn the button with their wrist as fingertips wrap, even when viewed edge-on", () => {
+  const roll = new Quaternion().setFromEuler(new Euler(-0.44, 1.51, 0.72));
+  for (const side of ["Left", "Right"]) {
+    const points = hand();
+    if (side === "Right") for (const p of points) p.x *= -1;
+    for (const metric of [true, false]) {
+      const initial = socket(points, side, metric).rotation!;
+      const wrapped = points.map((p) => p.clone().applyQuaternion(roll));
+      wrapped[4].set(24, 18, 22);
+      wrapped[8].set(3, 33, 13);
+      const final = socket(wrapped, side, metric).rotation!;
+      assert.ok(final.angleTo(roll.clone().multiply(initial)) < 1e-6);
+    }
+  }
 });
 
 test("the same socket follows wrist roll and handedness in metric and image-only poses", () => {

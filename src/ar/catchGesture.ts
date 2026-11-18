@@ -4,11 +4,14 @@ import {
   type BallKind,
   type Sample,
 } from "../game/encounter";
-import { grip, metricPinchGap, type HandBallView } from "./handBall";
+import type { HandBallView } from "./handBall";
+import { grip, metricPinchGap } from "./handGrip";
 import { maxHandGapMs, type HandPose } from "./handMotion";
 import type { HandPoint } from "./riggedHand";
 import { ForwardFlick } from "./forwardFlick";
 import { palmHold } from "./palmHold";
+import { fingerExtension } from "./fingerExtension";
+import type { Quaternion } from "three";
 
 export type CatchMotion = NonNullable<ReturnType<typeof readGesture>> & {
   forward?: boolean;
@@ -29,7 +32,12 @@ export interface CatchWorld {
     y: number,
     radiusFraction?: number,
   ): boolean | void;
-  move(x: number, y: number, radiusFraction?: number): void;
+  move(
+    x: number,
+    y: number,
+    radiusFraction?: number,
+    palmRotation?: Quaternion,
+  ): void;
   release(
     x: number,
     y: number,
@@ -77,6 +85,7 @@ export class CatchGesture {
   private pinchGap = 0;
   private pinchDepth?: number;
   private lastClosedAt = 0;
+  private curledExtension = 1;
   private recent?: { motion: CatchMotion; end: Sample };
   private readonly forward = new ForwardFlick();
   private votes = 0;
@@ -88,6 +97,7 @@ export class CatchGesture {
     x: number;
     y: number;
     t: number;
+    spread: number;
     motion: CatchMotion | null;
   };
 
@@ -123,10 +133,14 @@ export class CatchGesture {
     }
     this.missing = 0;
     const depth = metricPinchGap(pose.world);
+    const extension = fingerExtension(pose, width, height);
     const carrying = this.holding;
-    if (!carrying && !this.approach(measured, depth, width, height))
-      return previous !== this.held;
     const sample = palmSample(pose.image, time, width, height);
+    if (
+      !carrying &&
+      !this.approach(measured, sample, depth, extension, width, height)
+    )
+      return previous !== this.held;
     this.anchor = palmHold(
       pose.image,
       width,
@@ -139,15 +153,18 @@ export class CatchGesture {
       this.history = [sample];
       this.forward.reset();
       this.lastClosedAt = time;
+      this.curledExtension = extension ?? 1;
     }
     this.forward.record(pose.image, width, height, time, pose.world);
-    if (carrying) this.carry(measured, sample, depth, width, height);
+    if (carrying) this.carry(measured, sample, depth, extension, width, height);
     return previous !== this.held;
   }
 
   private approach(
     measured: Grip,
+    palm: Sample,
     depth: number | undefined,
+    extension: number | undefined,
     width: number,
     height: number,
   ) {
@@ -161,11 +178,24 @@ export class CatchGesture {
     );
     let best: CatchTarget | undefined;
     let nearest = Infinity;
+    let contactX = measured.x,
+      contactY = measured.y;
+    const fingerX = (measured.x - palm.x) * width;
+    const fingerY = (measured.y - palm.y) * height;
+    const spanSquared = Math.max(1, fingerX * fingerX + fingerY * fingerY);
     for (const item of this.world.targets(width, height)) {
-      const distance = Math.hypot(
-        (measured.x - item.x) * width,
-        (measured.y - item.y) * height,
+      // A player sees a hand covering the ball whether it lies under the
+      // pinching fingertips or the pad of the palm.
+      const along = clamp(
+        ((item.x - palm.x) * width * fingerX +
+          (item.y - palm.y) * height * fingerY) /
+          spanSquared,
+        0,
+        1,
       );
+      const x = palm.x + along * (measured.x - palm.x);
+      const y = palm.y + along * (measured.y - palm.y);
+      const distance = Math.hypot((x - item.x) * width, (y - item.y) * height);
       const reach =
         item.radiusPx +
         allowance +
@@ -173,6 +203,8 @@ export class CatchGesture {
       if (item.radiusPx > 0 && distance <= reach && distance < nearest) {
         best = item;
         nearest = distance;
+        contactX = x;
+        contactY = y;
       }
     }
     if (!best) {
@@ -189,11 +221,16 @@ export class CatchGesture {
       0,
       1,
     );
-    this.world.magnet?.(best.kind, measured.x, measured.y, strength);
-    const closed = measured.gap <= 0.5 && (depth === undefined || depth <= 0.7);
+    this.world.magnet?.(best.kind, contactX, contactY, strength);
+    const scoop = this.sawOpen && extension !== undefined && extension <= 0.36;
+    const closed =
+      scoop || (measured.gap <= 0.5 && (depth === undefined || depth <= 0.7));
     if (!closed) {
       this.votes = 0;
-      if (measured.gap >= 0.6 || (depth !== undefined && depth > 0.74))
+      if (
+        (extension === undefined || extension >= 0.62) &&
+        (measured.gap >= 0.6 || (depth !== undefined && depth > 0.74))
+      )
         this.sawOpen = true;
       return false;
     }
@@ -215,11 +252,29 @@ export class CatchGesture {
     measured: Grip,
     sample: Sample,
     depth: number | undefined,
+    extension: number | undefined,
     width: number,
     height: number,
   ) {
     const previous = this.history.at(-1);
     const short = Math.min(width, height);
+    const spread = Math.max(measured.gap, depth ?? 0);
+    if (this.opening) {
+      this.opening.spread = Math.max(this.opening.spread, spread);
+      // The player can pick up with a tight pinch, relax, then take a much
+      // looser grip. Rearm from that new grip after a real closing excursion.
+      if (
+        this.curledExtension > 0.48 &&
+        measured.gap <= 0.5 &&
+        (depth === undefined || depth <= 0.58) &&
+        this.opening.spread - spread >= 0.17
+      ) {
+        this.pinchGap = measured.gap;
+        this.pinchDepth = depth;
+        this.opening = undefined;
+        this.votes = 0;
+      }
+    }
     // Compare with this hand's actual pinch so a relaxed grasp doesn't need
     // the same opening excursion as tightly touching fingertips.
     this.pinchGap = Math.min(this.pinchGap, measured.gap);
@@ -228,8 +283,22 @@ export class CatchGesture {
     const gapChange = measured.gap - this.pinchGap;
     const depthChange = depth === undefined ? 0 : depth - this.pinchDepth!;
     const openingTravel = Math.max(gapChange, depthChange);
-    if (openingTravel <= 0.1) this.lastClosedAt = sample.t;
+    if (extension !== undefined)
+      this.curledExtension = Math.min(this.curledExtension, extension);
+    const wrapped = this.curledExtension <= 0.48;
+    const uncurled =
+      wrapped &&
+      extension !== undefined &&
+      extension >= 0.62 &&
+      extension - this.curledExtension >= 0.24;
+    if (
+      wrapped
+        ? extension !== undefined && extension <= this.curledExtension + 0.12
+        : openingTravel <= 0.1
+    )
+      this.lastClosedAt = sample.t;
     const briskOpening =
+      (uncurled && sample.t - this.lastClosedAt <= 230) ||
       openingTravel >= Math.max(0.19, (sample.t - this.lastClosedAt) * 0.0012);
     const separated = measured.gap >= 0.32 && gapChange >= 0.14;
     const depthAgrees = depth === undefined || depth >= 0.32;
@@ -281,13 +350,24 @@ export class CatchGesture {
       if (!motion || (motion.speed < 0.72 && travel < short * 0.075))
         motion = push;
     }
+    // Lifting the ball produces real screen velocity. Relaxing only the thumb
+    // during that lift is a grip adjustment. A screen-directed throw must
+    // also open the long fingers; a measured depth thrust can use a pinch snap.
+    if (
+      extension !== undefined &&
+      extension - this.curledExtension < 0.16 &&
+      !motion?.forward
+    )
+      motion = push;
     const openedInDepth =
       !!push && depth !== undefined && depth >= 0.4 && depthChange >= 0.16;
-    const openingNow =
-      openedInDepth ||
-      (separated && motion && depthAgrees) ||
-      measured.gap >= 0.59 ||
-      (measured.gap >= 0.43 && depth !== undefined && depth >= 0.69);
+    const openingNow = wrapped
+      ? uncurled
+      : (extension === undefined || extension >= 0.64) &&
+        (openedInDepth ||
+          (separated && depthAgrees) ||
+          measured.gap >= 0.59 ||
+          (measured.gap >= 0.43 && depth !== undefined && depth >= 0.69));
     if (!openingNow) {
       this.votes = 0;
       this.opening = undefined;
@@ -298,6 +378,7 @@ export class CatchGesture {
       x: this.anchor!.x,
       y: this.anchor!.y,
       t: sample.t,
+      spread,
       motion,
     };
     // Finger opening can arrive one inference before forward extension. Give
@@ -306,17 +387,14 @@ export class CatchGesture {
       this.opening.motion = push;
     this.votes++;
     if (
-      this.votes < 2 &&
-      !(this.opening.motion && depthAgrees && (separated || openedInDepth))
+      !this.opening.motion ||
+      sample.t - this.opening.t > flickWindow ||
+      (this.votes < 2 &&
+        !(uncurled || (depthAgrees && (separated || openedInDepth))))
     )
       return;
-    const { x, y, t, motion: release } = this.opening;
-    this.world.release(
-      x,
-      y,
-      sample.t - t <= flickWindow ? release : null,
-      this.radiusFraction,
-    );
+    const { x, y, motion: release } = this.opening;
+    this.world.release(x, y, release, this.radiusFraction);
     this.held = this.anchor = this.opening = this.recent = undefined;
     this.history = [];
     this.votes = 0;
@@ -342,7 +420,7 @@ export class CatchGesture {
             world,
           )
         : this.anchor;
-    this.world.move(shown.x, shown.y, this.radiusFraction);
+    this.world.move(shown.x, shown.y, this.radiusFraction, shown.rotation);
     const visible = this.world.view?.(width, height);
     return {
       x: visible?.x ?? shown.x,

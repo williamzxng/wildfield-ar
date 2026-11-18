@@ -9,9 +9,11 @@ import {
 import type { CatchMotion, CatchTarget, CatchWorld } from "./catchGesture";
 import { createFloorCreature } from "./creature";
 import { createFieldBall } from "./fieldBallModel";
+import { followPalm } from "./palmHold";
 
 const torso = new THREE.Vector3(0, 0.83, 0);
 const kind = "standard";
+const restRotation = new THREE.Quaternion();
 
 /** Six four-point glints in one camera-facing mesh. */
 function catchGlints() {
@@ -84,6 +86,9 @@ export class FloorCatch implements CatchWorld {
   private readonly forward = new THREE.Vector3();
   private readonly inverse = new THREE.Matrix4();
   private readonly cameraRotation = new THREE.Quaternion();
+  private palmView?: THREE.Quaternion;
+  private gripOffset?: THREE.Quaternion;
+  private readonly palmLocal = new THREE.Quaternion();
 
   constructor(
     private readonly report?: (
@@ -242,6 +247,7 @@ export class FloorCatch implements CatchWorld {
     this.heldDepth = this.depth(this.ball.position);
     this.carry.set(x, y);
     this.carryStart.copy(this.ball.position);
+    this.palmView = this.gripOffset = undefined;
     this.handoff = 0;
     this.attraction = 0;
     this.game.hold(this.ball.position);
@@ -258,11 +264,31 @@ export class FloorCatch implements CatchWorld {
       1 - (1 - this.handoff) ** 3,
     );
     this.game.hold(this.ball.position);
+    if (this.palmView) {
+      // Convert the glove's camera-relative frame to the ball's floor anchor
+      // each render, including when the phone or the tracked anchor moves.
+      this.root
+        .getWorldQuaternion(this.palmLocal)
+        .invert()
+        .multiply(this.camera!.getWorldQuaternion(this.cameraRotation))
+        .multiply(this.palmView);
+      this.gripOffset = followPalm(
+        this.ball.quaternion,
+        this.palmLocal,
+        this.gripOffset,
+      );
+    }
   }
 
-  move(x: number, y: number, _radiusFraction?: number) {
+  move(
+    x: number,
+    y: number,
+    _radiusFraction?: number,
+    palmRotation?: THREE.Quaternion,
+  ) {
     if (!this.active || this.game.phase !== "held") return;
     this.carry.set(x, y);
+    if (palmRotation) this.palmView = palmRotation;
     this.carryBall();
   }
 
@@ -492,9 +518,10 @@ export class FloorCatch implements CatchWorld {
       ball.position.copy(g.position);
     }
     if (phase === "thrown" || phase === "missed")
-      ball.rotation.x += dt * (3 + g.speed * 0.15);
-    else ball.rotation.x = 0;
-    ball.rotation.y = ball.rotation.z = 0;
+      ball.rotateX(dt * (3 + g.speed * 0.15));
+    else if (phase === "impact" || phase === "absorbing")
+      ball.quaternion.rotateTowards(restRotation, 15 * dt);
+    else if (phase !== "held") ball.quaternion.identity();
     if (phase === "shaking") {
       const f = clamp((t - 0.12) / 0.56, 0, 1);
       ball.rotation.z =

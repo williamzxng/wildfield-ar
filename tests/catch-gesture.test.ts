@@ -69,7 +69,7 @@ function fixture() {
   };
 }
 
-test("choose the nearest projected ground ball, follow the displayed hand, and drop on a gentle opening", () => {
+test("choose the nearest projected ground ball and stay latched through a gentle opening", () => {
   const { g, grab, grabbed, releases, at } = fixture();
   grab();
   assert.deepEqual(grabbed, ["advanced"]);
@@ -80,9 +80,8 @@ test("choose the nearest projected ground ball, follow the displayed hand, and d
   at(180, 0.51, 0.713, 0.12);
   at(280, 0.52, 0.706, 0.8);
   at(400, 0.52, 0.706, 0.8);
-  assert.equal(releases.length, 1);
-  assert.equal(releases[0].motion, null);
-  assert.equal(g.present(undefined, w, h), undefined);
+  assert.equal(releases.length, 0);
+  assert.ok(g.present(undefined, w, h)?.held);
 });
 
 test("a nearby open hand attracts the sphere and a relaxed pinch picks it up from several radii away", () => {
@@ -181,7 +180,8 @@ test("sparse samples still select and throw while a stale or missing track canno
   b.g.miss();
   b.at(180, 0.5, 0.2, 0.8);
   b.at(250, 0.5, 0.2, 0.8);
-  assert.equal(b.releases[0].motion, null);
+  assert.equal(b.releases.length, 0);
+  assert.ok(b.g.holding);
   const c = fixture();
   c.grab();
   c.at(120, 0.5, 0.5, 0.1);
@@ -199,9 +199,8 @@ test("opening index and thumb asymmetrically over a stationary palm does not thr
     pose.image[8].y -= 0.2;
     g.observe(pose, w, h, t);
   }
-  assert.equal(releases.length, 1);
-  assert.equal(releases[0].motion, null);
-  assert.ok(Math.abs(releases[0].y - (0.72 + (90 * 0.42) / h)) < 1e-7);
+  assert.equal(releases.length, 0);
+  assert.ok(g.holding);
 });
 
 // Scale the stable palm points around their center, leaving its screen aim
@@ -215,6 +214,126 @@ function pushingHand(scale: number, gap: number, driftX = 0) {
   }
   return pose;
 }
+
+// Each joint is independent. Opening the thumb away from the index changes
+// their gap while the three remaining fingers can stay wrapped around the ball.
+function articulated(closed: boolean, gap: number, scale = 1, lift = 0) {
+  const points = Array.from({ length: 21 }, () => ({ x: 0, y: 0, z: 0 }));
+  points[0].y = 74;
+  for (const [i, base] of [5, 9, 13, 17].entries()) {
+    const x = -32 + i * 21;
+    points[base] = { x, y: 0, z: 0 };
+    const joints = closed
+      ? [
+          [-20, -14],
+          [-18, -35],
+          [5, -26],
+        ]
+      : [
+          [-36, -3],
+          [-62, -4],
+          [-83, -3],
+        ];
+    for (const [j, [y, z]] of joints.entries())
+      points[base + j + 1] = { x, y, z };
+  }
+  points[4] = { ...points[8], x: points[8].x + gap * 74 };
+  return {
+    image: points.map((p) => ({
+      x: 0.5 + (p.x * scale) / w,
+      y: 0.72 + ((p.y - 15) * scale) / h + lift,
+      z: (p.z * scale) / w,
+    })),
+    world: points.map((p) => ({ x: p.x / 1000, y: p.y / 1000, z: p.z / 1000 })),
+    handedness: "Right",
+  };
+}
+
+test("the visible palm can grasp while the pinching fingertips reach beyond the ball", () => {
+  const { g, grabbed } = fixture();
+  const pose = articulated(false, 0.12);
+  for (const p of pose.image) p.y -= 0.024;
+  g.observe(pose, w, h, 0);
+  g.observe(pose, w, h, 80);
+  assert.ok(g.holding);
+  assert.equal(grabbed.length, 1);
+});
+
+test("an open palm can scoop the ball by curling the fingers without touching thumb and index", () => {
+  const { g, grabbed } = fixture();
+  g.observe(articulated(false, 0.94), w, h, 0);
+  assert.equal(grabbed.length, 0);
+  g.observe(articulated(true, 0.9), w, h, 100);
+  assert.equal(grabbed.length, 1);
+  assert.ok(g.holding);
+});
+
+test("curling and loosening the thumb keeps a flicking fist latched, then uncurling throws without a pinch change", () => {
+  const { g, releases } = fixture();
+  const see = (t: number, closed: boolean, gap: number, scale = 1) =>
+    g.observe(articulated(closed, gap, scale), w, h, t);
+  see(0, false, 0.08);
+  see(70, false, 0.08);
+  assert.ok(g.holding);
+  see(160, true, 0.86);
+  see(260, true, 1.05, 0.93);
+  see(320, true, 1.02, 0.9);
+  assert.ok(g.holding);
+  assert.equal(releases.length, 0);
+  see(370, false, 0.91, 0.9);
+  assert.equal(releases[0]?.motion?.forward, true);
+  assert.ok(!g.holding);
+});
+
+test("lifting a pinch and then moving just the thumb away keeps the ball while the fingers wrap", () => {
+  const { g, releases } = fixture();
+  const see = (t: number, closed: boolean, gap: number, lift: number) =>
+    g.observe(articulated(closed, gap, 1, lift), w, h, t);
+  see(0, false, 0.1, 0);
+  see(75, false, 0.1, 0);
+  see(140, false, 0.1, -0.04);
+  see(220, false, 0.84, -0.11);
+  see(310, false, 0.9, -0.15);
+  see(390, true, 0.94, -0.16);
+  assert.ok(g.holding);
+  assert.equal(releases.length, 0);
+  // Opening multiple fingers on a deliberate screen-directed sweep still launches.
+  see(550, true, 0.94, -0.16);
+  see(640, true, 0.94, -0.2);
+  see(710, false, 0.94, -0.27);
+  assert.ok(releases[0]?.motion && releases[0].motion.vy < -0.4);
+});
+
+test("a deliberate forward flick and opening a pinch still works with straight long fingers", () => {
+  const { g, releases } = fixture();
+  const see = (t: number, gap: number, scale: number) =>
+    g.observe(articulated(false, gap, scale), w, h, t);
+  see(0, 0.12, 1);
+  see(70, 0.12, 1);
+  see(160, 0.15, 0.95);
+  see(210, 0.78, 0.9);
+  assert.equal(releases[0]?.motion?.forward, true);
+});
+
+test("stationary finger opening latches indefinitely; only a new opening edge can release a later throw", () => {
+  const { g, releases } = fixture();
+  const see = (t: number, closed: boolean, scale = 1) =>
+    g.observe(articulated(closed, 0.92, scale), w, h, t);
+  see(0, false);
+  see(75, true);
+  see(150, false);
+  see(260, false);
+  see(550, false);
+  see(700, false, 0.9);
+  see(790, false, 0.85);
+  assert.ok(g.holding);
+  assert.equal(releases.length, 0);
+  see(1100, true);
+  see(1180, true, 0.94);
+  see(1260, false, 0.9);
+  assert.equal(releases.length, 1);
+  assert.equal(releases[0]?.motion?.forward, true);
+});
 
 test("a forward push and partial opening throw with the palm fixed on screen", () => {
   const { g, grab, releases } = fixture();
@@ -247,15 +366,15 @@ test("depth wins over a small sideways wobble while a broad sweep keeps its dire
   }
 });
 
-test("a brisk release can reinforce a small push; a still snap simply sets down", () => {
+test("a brisk release can reinforce a small push; a still snap keeps the ball latched", () => {
   for (const scale of [0.96, 1]) {
     const { g, grab, releases } = fixture();
     grab();
     g.observe(pushingHand(1, 0.12), w, h, 150);
     g.observe(pushingHand(scale, 0.79), w, h, 235);
     g.observe(pushingHand(scale, 0.83), w, h, 300);
-    assert.equal(releases.length, 1);
-    assert.equal(!!releases[0].motion?.forward, scale < 1);
+    assert.equal(releases.length, scale < 1 ? 1 : 0);
+    assert.equal(!!releases[0]?.motion?.forward, scale < 1);
   }
 });
 

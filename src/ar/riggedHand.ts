@@ -174,16 +174,16 @@ function gloveGeometry() {
   // saddles stay connected through opposition, flexion and changes of view.
   const palmRows = [
     // Height, half width at the side rails, half depth (metres).
-    [-0.034, 0.025, 0.017],
-    [-0.032, 0.027, 0.0185],
-    [-0.026, 0.027, 0.0185],
-    [-0.023, 0.0263, 0.0178],
-    [-0.009, 0.0238, 0.0165],
-    [0.001, 0.0236, 0.0168],
-    [0.009, 0.0258, 0.0182], // lower thumb socket
-    [0.016, 0.028, 0.0192],
-    [0.024, 0.0303, 0.0204],
-    [0.033, 0.0328, 0.021],
+    [-0.034, 0.0286, 0.0193],
+    [-0.032, 0.0294, 0.0201],
+    [-0.026, 0.029, 0.0199],
+    [-0.023, 0.0288, 0.0196],
+    [-0.009, 0.0284, 0.0191],
+    [0.001, 0.0287, 0.0192],
+    [0.009, 0.0291, 0.0199], // lower thumb socket
+    [0.016, 0.0298, 0.0204],
+    [0.024, 0.0311, 0.0209],
+    [0.033, 0.033, 0.0212],
     [0.042, 0.0343, 0.0203],
     [0.05, 0.0352, 0.0185],
     [0.057, 0.0356, 0.0165], // upper thumb socket
@@ -210,7 +210,17 @@ function gloveGeometry() {
             )
           : 0;
       const inset = socket * ((1 - u) / 2) ** 2 * (face > 0 ? 0.014 : 0.007);
-      const x = u * (rx + (edge ? 0.003 : 0)) + inset;
+      // The thumb heel flows into the radial side of the wrist. Its ridge
+      // continues up into the saddle between the index and thumb.
+      const radial = THREE.MathUtils.smoothstep(-u, 0.3, 1);
+      const wristFlare =
+        0.005 * (1 - THREE.MathUtils.smoothstep(y, 0.007, 0.045));
+      const webRoot = radial * Math.exp(-(((y - 0.053) / 0.014) ** 2));
+      const x =
+        u * (rx + (edge ? 0.003 : 0)) +
+        inset -
+        radial * wristFlare -
+        0.001 * webRoot;
       let left = 0;
       while (left < 2 && x > bindPoints[knuckles[left + 1]].x) left++;
       const a = bindPoints[knuckles[left]],
@@ -219,6 +229,7 @@ function gloveGeometry() {
       const scallop = Math.cos((u + 1) * 4 * Math.PI);
       const height =
         y +
+        0.008 * webRoot +
         taper *
           (THREE.MathUtils.lerp(a.y, b.y, mix) - 0.078 - 0.0028 * scallop);
       const shape = Math.sqrt(1 - 0.81 * Math.abs(u + inset / rx) ** 3);
@@ -238,7 +249,7 @@ function gloveGeometry() {
         face *
           (rz * shape +
             (face > 0
-              ? 0.006 * thenar + 0.0035 * heel - 0.0033 * hollow
+              ? 0.0075 * thenar + 0.0035 * heel - 0.0033 * hollow
               : 0.0021 * knucklePad)) +
         THREE.MathUtils.lerp(a.z, b.z, mix) * taper;
       position.set(x, height, depth);
@@ -337,6 +348,15 @@ function gloveGeometry() {
     [2.92, 0.48],
     [2.98, 0.24],
   ];
+  // Additional rings let the thin edge of the web fold against the index
+  // while the thicker thumb pad rotates towards a cupped grip.
+  const thumbProfile = [
+    [0.54, 0.94],
+    [0.65, 0.93],
+    [0.76, 0.92],
+    [0.87, 0.92],
+    ...profile.filter(([station]) => station >= 1),
+  ];
   for (const [digit, { base, radius }] of digits.entries()) {
     const thumb = digit === 0;
     const start = (digit - 1) * sections,
@@ -349,8 +369,7 @@ function gloveGeometry() {
           webs[digit - 1],
           ...top.back.slice(start, end + 1),
         ];
-    for (const [u, r] of profile) {
-      if (thumb && u < 0.64) continue;
+    for (const [u, r] of thumb ? thumbProfile : profile) {
       const bridge = thumb && u < 1;
       const station = bridge ? 1 : u;
       const segment = Math.floor(station);
@@ -376,14 +395,18 @@ function gloveGeometry() {
           sin = Math.sin(angle);
         // Widen the inner edge of the first thumb segment into a pliable
         // web, then converge to the measured thumb axis towards its tip.
-        const web = thumb ? 1 - THREE.MathUtils.smoothstep(station, 1, 1.4) : 0;
+        const web = thumb
+          ? 1 - THREE.MathUtils.smoothstep(station, 1, 1.78)
+          : 0;
+        const innerWeb = web * THREE.MathUtils.smoothstep(cos, -0.05, 1);
         // The Immersive Web generic hand has deep proximal pads and thinner
         // nail beds; its distal thumb is deeper than it is wide.
         const proximal = 1 - THREE.MathUtils.smoothstep(station, 0.4, 1.3);
         const distal = THREE.MathUtils.smoothstep(station, 1.7, 2.65);
         const width =
           radius * r * (thumb ? 1 - 0.16 * distal : 1 + 0.06 * proximal) +
-          web * (cos > 0 ? 0.0018 : 0.0006);
+          0.0006 * web +
+          0.0017 * innerWeb;
         const pad = sin > 0 ? 1.05 + 0.15 * proximal : 0.9 - 0.11 * distal;
         const depth =
           radius * r * (pad + (thumb ? 0.11 * distal : 0)) + 0.0007 * web;
@@ -391,12 +414,16 @@ function gloveGeometry() {
           .copy(center)
           .addScaledVector(x, cos * width)
           .addScaledVector(z, sin * depth);
+        position.x -= 0.0035 * innerWeb;
+        position.y += 0.007 * innerWeb;
         if (bridge) {
           const root = thumbSocket[side] * 3;
           const travel = (u - 0.42) / 0.58;
           position.lerp(bridgeRoot.fromArray(vertices, root), 1 - travel);
           // Round the fleshy base into the MCP rather than pinching the wrist.
-          position.z += 0.0035 * Math.sin(travel * Math.PI) * sin;
+          const bulge = Math.sin(travel * Math.PI);
+          position.z += 0.0042 * bulge * sin;
+          position.y -= 0.0015 * bulge * innerWeb;
           ring.push(
             vertex(
               position,
@@ -404,9 +431,13 @@ function gloveGeometry() {
               2,
               travel * 0.5,
               cos > 0 ? 21 : 0,
-              (1 - travel) * 0.38,
+              (1 - travel) * (0.38 + 0.2 * innerWeb),
             ),
           );
+        } else if (innerWeb > 0) {
+          // Anchor a little of the free margin to the index metacarpal so
+          // it folds over the palm instead of rotating rigidly with the thumb.
+          ring.push(vertex(position, i, adjacent, blend, 21, 0.22 * innerWeb));
         } else {
           ring.push(vertex(position, i, adjacent, blend));
         }
@@ -687,13 +718,13 @@ export class RiggedHandRenderer {
       let ball = this.balls.get(kind);
       if (!ball) {
         ball = createFieldBall(kind);
-        ball.rotation.set(0.08, -0.18, -0.12);
         this.scene.add(ball);
         this.balls.set(kind, ball);
       }
       if (this.ball && this.ball !== ball) this.ball.visible = false;
       this.ball = ball;
       ball.visible = true;
+      if (view.rotation) ball.quaternion.copy(view.rotation);
       ball.scale.setScalar(view.radiusPx / 0.3);
       const z = view.held && this.model.mesh.visible ? (view.depth ?? 0) : 0;
       ball.position.set((view.x - 0.5) * w, (0.5 - view.y) * h, z);

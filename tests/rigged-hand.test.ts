@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Matrix4, Vector3 } from "three";
+import { Matrix4, Raycaster, Vector3 } from "three";
 import { RiggedHandModel } from "../src/ar/riggedHand";
 
 // Read the rig's bind joints, then independently project known metric poses.
@@ -56,6 +56,29 @@ test("the thumb web and all four knuckle saddles form one closed glove skin", ()
     for (const v of connected)
       for (const next of neighbors[v]) connected.add(next);
     assert.equal(connected.size, count, "a finger is detached from the palm");
+  } finally {
+    rig.dispose();
+  }
+});
+
+test("the wrist supports the thumb heel and the first web has two skin surfaces", () => {
+  const { rig } = fixture();
+  try {
+    const surface = (origin: Vector3, direction: Vector3) => {
+      const hit = new Raycaster(origin, direction).intersectObject(rig.mesh)[0];
+      assert.ok(hit, "expected to hit the glove skin");
+      return hit.point;
+    };
+    const radial = surface(new Vector3(-1, 0, 0), new Vector3(1, 0, 0));
+    const ulnar = surface(new Vector3(1, 0, 0), new Vector3(-1, 0, 0));
+    assert.ok(ulnar.x - radial.x > 0.063 && -radial.x > ulnar.x + 0.003);
+    const front = new Vector3(0, 0, -1),
+      back = new Vector3(0, 0, 1);
+    const thickness = (x: number, y: number) =>
+      surface(new Vector3(x, y, 1), front).z -
+      surface(new Vector3(x, y, -1), back).z;
+    assert.ok(thickness(0, 0) > 0.037);
+    assert.ok(thickness(-0.041, 0.056) > 0.003);
   } finally {
     rig.dispose();
   }
