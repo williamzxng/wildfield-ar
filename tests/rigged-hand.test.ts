@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Matrix4, Raycaster, Vector3 } from "three";
+import { Matrix4, Raycaster, Triangle, Vector3 } from "three";
 import { RiggedHandModel } from "../src/ar/riggedHand";
+import { palmHold } from "../src/ar/palmHold";
 
 // Read the rig's bind joints, then independently project known metric poses.
 function fixture() {
@@ -271,6 +272,81 @@ test("the thumb-index web bends without folding back as the thumb opposes a curl
       assert.ok(
         checked > 10,
         "the sample contains both sides of adjacent web triangles",
+      );
+    }
+  } finally {
+    rig.dispose();
+  }
+});
+
+test("the web stays continuous across the palm seam while gripping a ball side-on", () => {
+  const { rig, joints } = fixture();
+  try {
+    // A thumb opposed against the ball and a curled index load the soft
+    // tissue on opposite sides of the thumb-palm attachment.
+    joints[2].set(-0.041, 0.035, 0.012);
+    joints[3].set(-0.038, 0.049, 0.032);
+    joints[4].set(-0.026, 0.053, 0.05);
+    joints[6].set(-0.036, 0.09, 0.034);
+    joints[7].set(-0.031, 0.075, 0.052);
+    joints[8].set(-0.023, 0.058, 0.052);
+    const geometry = rig.mesh.geometry;
+    const rest = geometry.attributes.position;
+    const sides = geometry.index!.array;
+    const edgeMidpoint = new Vector3();
+    for (const angle of [-1.33, 1.33]) {
+      const turn = new Matrix4().makeRotationY(angle);
+      const { image, world } = project(
+        joints.map((p) => p.clone().applyMatrix4(turn)),
+      );
+      const radiusPx = 38;
+      const contact = palmHold(image, 390, 844, radiusPx, "Left", world);
+      rig.pose(image, world, 390, 844, "Left", true, {
+        ...contact,
+        radiusPx,
+        held: true,
+      });
+      rig.mesh.updateMatrixWorld(true);
+      const vertices = Array.from({ length: rest.count }, (_, i) =>
+        rig.mesh.getVertexPosition(i, new Vector3()),
+      );
+      const edges = new Map<number, Vector3>();
+      let checked = 0;
+      for (let f = 0; f < sides.length; f += 3) {
+        const normal = Triangle.getNormal(
+          vertices[sides[f]],
+          vertices[sides[f + 1]],
+          vertices[sides[f + 2]],
+          new Vector3(),
+        );
+        for (let k = 0; k < 3; k++) {
+          const a = sides[f + k],
+            b = sides[f + ((k + 1) % 3)];
+          edgeMidpoint
+            .fromBufferAttribute(rest, a)
+            .lerp(new Vector3().fromBufferAttribute(rest, b), 0.5);
+          if (
+            edgeMidpoint.x < -0.06 ||
+            edgeMidpoint.x > -0.02 ||
+            edgeMidpoint.y < 0.035 ||
+            edgeMidpoint.y > 0.075
+          )
+            continue;
+          const key = Math.min(a, b) * rest.count + Math.max(a, b);
+          const neighbor = edges.get(key);
+          if (neighbor) {
+            checked++;
+            assert.ok(
+              neighbor.dot(normal) > 0.1,
+              "the held thumb web folded back across a shared edge",
+            );
+          }
+          edges.set(key, normal);
+        }
+      }
+      assert.ok(
+        checked > 100,
+        "check across the socket and into the adjoining palm",
       );
     }
   } finally {

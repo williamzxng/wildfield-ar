@@ -88,7 +88,12 @@ test("a missed floor-camera sample preserves a grip briefly and prolonged loss s
   );
   subject.presentSceneFrame(51);
   assert.equal(draws, 1);
-  read(125, true);
+  read(125, true, "Left");
+  assert.equal(
+    subject.previousPalm.side,
+    "Right",
+    "an isolated label reversal during pickup must not mirror the glove",
+  );
   assert.equal(subject.ball.holding, true);
   assert.equal(moves, 0, "only the scene frame places the held mesh");
   subject.presentSceneFrame(126);
@@ -110,7 +115,9 @@ test("a missed floor-camera sample preserves a grip briefly and prolonged loss s
   read(330, false);
   assert.ok(cleared > 0, "hide the old glove during motion blur");
   assert.equal(canceled, 0, "a single miss must not lose the picked-up ball");
+  points[9].x += 0.19; // a single occluded knuckle gets localized on a finger
   read(435, true, "Left");
+  points[9].x -= 0.19;
   assert.equal(subject.ball.holding, true);
   assert.equal(
     subject.previousPalm.side,
@@ -142,6 +149,43 @@ test("a missed floor-camera sample preserves a grip briefly and prolonged loss s
     "a different hand entering elsewhere does not inherit the grip",
   );
   assert.equal(canceled, 2);
+});
+
+test("an uninterrupted wrist turn keeps its side through edge-on labels and accepts a clear new hand", (t) => {
+  const previousDocument = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "document",
+  );
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: { createElement: () => ({ clientWidth: 400, clientHeight: 800 }) },
+  });
+  t.after(() =>
+    previousDocument
+      ? Object.defineProperty(globalThis, "document", previousDocument)
+      : Reflect.deleteProperty(globalThis, "document"),
+  );
+  const overlay = new HandOverlay({}, undefined, () => true, {});
+  function view(x, spread) {
+    const points = Array.from({ length: 21 }, () => ({ x, y: 0.5, z: 0 }));
+    points[0].y = 0.59;
+    for (const [i, dx] of [
+      [5, -1],
+      [9, -0.3],
+      [13, 0.3],
+      [17, 1],
+    ])
+      points[i].x += dx * spread;
+    return points;
+  }
+  assert.equal(overlay.trackedSide(view(0.5, 0.08), "Right"), "Right");
+  for (const spread of [0.025, 0.012, 0.005, 0.012, 0.025]) {
+    assert.equal(overlay.trackedSide(view(0.5, spread), "Left"), "Right");
+  }
+  assert.equal(overlay.trackedSide(view(0.5, 0.08), "Right"), "Right");
+  assert.equal(overlay.trackedSide(view(0.5, 0.08), "Left"), "Right");
+  assert.equal(overlay.trackedSide(view(0.5, 0.08), "Left"), "Left");
+  assert.equal(overlay.trackedSide(view(0.12, 0.08), "Right"), "Right");
 });
 
 test("a visible XR session snapshots and rigs each fresh pose even when its document is hidden", (t) => {

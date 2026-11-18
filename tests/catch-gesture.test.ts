@@ -501,6 +501,25 @@ test("a deliberate forward flick and opening a pinch still works with straight l
   assert.equal(releases[0]?.motion?.forward, true);
 });
 
+test("a past cupped push cannot launch later when the wrist turns in place to inspect the ball", () => {
+  const { g, releases } = fixture();
+  const see = (t: number, angle: number, closed: boolean, scale: number) =>
+    g.observe(
+      inspecting(angle, closed, closed ? 0.82 : 0.1, 0, scale),
+      w,
+      h,
+      t,
+    );
+  see(0, 0, false, 1);
+  see(70, 0, false, 1);
+  see(140, 0, true, 1);
+  see(220, 0, true, 0.93);
+  see(290, 0.68, false, 0.93);
+  see(370, 0.73, false, 0.93);
+  assert.ok(g.holding);
+  assert.deepEqual(releases, []);
+});
+
 test("stationary finger opening latches indefinitely; only a new opening edge can release a later throw", () => {
   const { g, releases } = fixture();
   const see = (t: number, closed: boolean, scale = 1) =>
@@ -538,6 +557,44 @@ test("a forward push can follow the open reading by a single camera frame", () =
   g.observe(pushingHand(1, 0.82), w, h, 125);
   assert.equal(releases.length, 0);
   g.observe(pushingHand(0.92, 0.82), w, h, 220);
+  assert.equal(releases[0]?.motion?.forward, true);
+});
+
+test("a cupped ball stays held while turning side-on, then one sparse forward opening throws", () => {
+  const { g, releases } = fixture();
+  const see = (t: number, degrees: number, closed: boolean, scale: number) => {
+    const pose = articulated(closed, closed ? 0.8 : 0.12);
+    const a = (degrees * Math.PI) / 180;
+    const world = pose.world.map(({ x, y, z }) => ({
+      x: x * Math.cos(a) + z * Math.sin(a),
+      y,
+      z: z * Math.cos(a) - x * Math.sin(a),
+    }));
+    const image = world.map((p) => ({
+      x: 0.5 + (p.x * 1000 * scale) / w,
+      y: 0.72 + ((p.y - 0.015) * 1000 * scale) / h,
+      z: (p.z * 1000 * scale) / w,
+    }));
+    g.observe({ image, world, handedness: "Right" }, w, h, t);
+  };
+  see(0, 0, false, 1);
+  see(75, 0, false, 1);
+  see(140, 0, true, 1);
+  for (const [i, angle] of [18, 35, 49, 55, 57].entries()) {
+    see(220 + 80 * i, angle, true, 1);
+    if (angle === 49) g.miss();
+    assert.ok(g.holding);
+  }
+  see(690, 57, true, 1);
+  see(890, 67, false, 0.87);
+  assert.equal(releases[0]?.motion?.forward, true);
+});
+
+test("an open reading arriving one sparse camera observation before the push still releases", () => {
+  const { g, grab, releases } = fixture();
+  grab();
+  g.observe(pushingHand(1, 0.8), w, h, 140);
+  g.observe(pushingHand(0.87, 0.81), w, h, 475);
   assert.equal(releases[0]?.motion?.forward, true);
 });
 

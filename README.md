@@ -30,7 +30,7 @@ Tap the hand status at the top of the camera view to see how many hand poses the
 
 Image-space landmarks keep the white glove registered to the visible hand. Relative depth from the world landmarks drives wrist orientation and finger flexion. The glove animates between camera observations. The rig uses the WebXR generic hand as a reference for joint proportions and deformation. [MediaPipe Hand Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker?tab=Web) · [WebXR hand model reference](https://developers.meta.com/vr/documentation/web/webxr-hands/)
 
-The wrist and knuckles position the ball in the palm. A flick paired with opening the hand releases the ball. The throw detector measures changes in palm size as well as movement across the screen. Briefly losing sight of the fingers preserves the grip. Sustained hand loss returns the ball to the floor.
+The wrist and knuckles position the ball in the palm. You can turn a cupped hand edge-on to inspect it. Push the hand forward and open your fingers to throw, even while the wrist is tilted. The throw detector uses camera observations on either side of the opening so the push and release can land on consecutive frames. Briefly losing sight of the fingers preserves the grip. Sustained hand loss returns the ball to the floor.
 
 ## Development
 

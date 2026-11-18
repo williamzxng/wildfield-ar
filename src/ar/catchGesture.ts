@@ -491,7 +491,12 @@ export class CatchGesture {
     };
     // Finger opening can arrive one inference before forward extension. Give
     // that next frame a chance to launch a pending, otherwise still release.
-    if (!this.opening.motion && push && sample.t - this.opening.t <= 280)
+    if (
+      !this.opening.motion &&
+      push &&
+      (sample.t - this.opening.t <= 280 ||
+        (this.votes === 1 && sample.t - this.opening.t <= 400))
+    )
       this.opening.motion = push;
     this.votes++;
     if (

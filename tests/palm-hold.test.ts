@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Euler, Matrix4, Quaternion, Vector3 } from "three";
 import { palmHold } from "../src/ar/palmHold";
+import { PalmDepthContinuity } from "../src/ar/palmDepth";
 
 const width = 390,
   height = 844,
@@ -159,4 +160,102 @@ test("an edge-on grip keeps the shell on the same side when knuckle depth briefl
       "valid roll resumes immediately",
     );
   }
+});
+
+test("the glove and ball retain the same palm face through an isolated edge-on depth reversal", () => {
+  const axis = new Vector3(0, 1, 0);
+  const measured = (
+    angle: number,
+    invertMetric: boolean,
+    invertImage: boolean,
+    side: string,
+  ) => {
+    const points = hand().map((p) => {
+      if (side === "Right") p.x = -p.x;
+      return p.applyAxisAngle(axis, angle);
+    });
+    const image = points.map((p) => ({
+      x: 0.5 + p.x / width,
+      y: 0.7 - p.y / height,
+      z: 0.04 + ((invertImage ? 1 : -1) * p.z) / width,
+    }));
+    const world = points.map((p) => ({
+      x: p.x / 1200,
+      y: -p.y / 1200,
+      z: 0.013 + ((invertMetric ? 1 : -1) * p.z) / 1200,
+    }));
+    return { image, world, handedness: side };
+  };
+  for (const [metric, image] of [
+    [true, false],
+    [false, true],
+    [true, true],
+  ]) {
+    for (const side of ["Right", "Left"]) {
+      const continuity = new PalmDepthContinuity();
+      const socketFor = (pose: ReturnType<typeof measured>) =>
+        palmHold(pose.image, width, height, 44, side, pose.world);
+      for (const [step, angle] of [
+        0, 0.43, 0.92, 1.32, 1.52, 1.68, 2.09, 2.53, 3,
+      ].entries()) {
+        const clean = measured(angle, false, false, side);
+        const corrupt = step === 4;
+        const raw = corrupt ? measured(angle, metric, image, side) : clean;
+        const result = continuity.observe(raw, width, height, step * 80);
+        if (!corrupt)
+          assert.equal(
+            result,
+            raw,
+            "a genuine turn should pass through untouched",
+          );
+        else {
+          const original = socketFor(raw),
+            expected = socketFor(clean);
+          if (metric)
+            assert.ok(
+              Math.abs(original.x - expected.x) * width > 100,
+              "depth reversal reproduces a palm-side jump",
+            );
+          assert.ok(Math.abs(result.world![17].z! - clean.world[17].z) < 1e-10);
+          assert.ok(Math.abs(result.image[17].z! - clean.image[17].z) < 1e-10);
+          const held = palmHold(
+            result.image,
+            width,
+            height,
+            44,
+            side,
+            result.world,
+          );
+          assert.ok(held.rotation!.angleTo(expected.rotation!) < 1e-6);
+          assert.ok(Math.abs(held.x - expected.x) * width < 0.01);
+        }
+      }
+      // The previous track must not dictate the facing of a replacement hand.
+      continuity.reset();
+      const newTrack = measured(1.54, true, true, side);
+      assert.equal(continuity.observe(newTrack, width, height, 800), newTrack);
+    }
+  }
+  const side = "Right";
+  const continuity = new PalmDepthContinuity();
+  const start = measured(1.35, false, false, side);
+  const wrong = measured(1.5, false, true, side);
+  const fallback = { ...wrong, world: undefined };
+  continuity.observe({ ...start, world: undefined }, width, height, 0);
+  assert.notEqual(
+    continuity.observe(fallback, width, height, 110).image,
+    fallback.image,
+  );
+  assert.equal(
+    continuity.observe(fallback, width, height, 1000),
+    fallback,
+    "a long tracking gap starts a new track",
+  );
+  continuity.reset();
+  continuity.observe(start, width, height, 0);
+  const distant = {
+    ...wrong,
+    image: wrong.image.map((p) => ({ ...p, x: p.x + 0.35 })),
+  };
+  assert.equal(continuity.observe(distant, width, height, 88), distant);
 });

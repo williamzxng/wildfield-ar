@@ -7,6 +7,7 @@ import { RiggedHandRenderer, type HandPoint } from "./riggedHand";
 import { HandMotion, maxHandGapMs, type HandPose } from "./handMotion";
 import { HandBall, type HandBallView } from "./handBall";
 import { CatchGesture, type CatchWorld } from "./catchGesture";
+import { PalmDepthContinuity } from "./palmDepth";
 
 export type HandTrackingStatus =
   | "loading"
@@ -91,8 +92,13 @@ export class HandOverlay {
   private readonly canvas = document.createElement("canvas");
   private renderer?: RiggedHandRenderer;
   private readonly motion = new HandMotion();
+  private readonly palmDepth = new PalmDepthContinuity();
   private readonly ball: HandBall | CatchGesture;
-  private previousPalm?: { side?: string; wrist: HandPoint; middle: HandPoint };
+  private previousPalm?: {
+    side?: string;
+    image: HandPoint[];
+    pendingSide?: string;
+  };
   private readonly sharedARScene: boolean;
   private displayFrame?: number;
   private pendingScenePose?: HandPose;
@@ -715,7 +721,7 @@ export class HandOverlay {
       ? visible.map((p) => ({ ...p, ...this.register!(p) }))
       : visible;
     const world = result.worldLandmarks[0];
-    const pose: HandPose = {
+    const measuredPose: HandPose = {
       image: mapped,
       world:
         world?.length === 21 &&
@@ -732,6 +738,12 @@ export class HandOverlay {
         result.handedness[0]?.[0]?.categoryName,
       ),
     };
+    const pose = this.palmDepth.observe(
+      measuredPose,
+      this.canvas.clientWidth,
+      this.canvas.clientHeight,
+      this.submittedTime,
+    );
     const changed = this.ball.observe(
       pose,
       this.canvas.clientWidth,
@@ -762,24 +774,39 @@ export class HandOverlay {
   private trackedSide(image: HandPoint[], detected?: string) {
     const last = this.previousPalm;
     let side = detected ?? last?.side;
-    if (this.ball.holding && last?.side && detected && detected !== last.side) {
-      // The label can flip as a curled palm rotates edge-on. A continuous
-      // wrist and middle knuckle still belong to the hand that picked up the ball.
+    let pendingSide: string | undefined;
+    if (last?.side && detected && detected !== last.side) {
       const width = this.canvas.clientWidth,
         height = this.canvas.clientHeight;
       const distance = (a: HandPoint, b: HandPoint) =>
         Math.hypot((a.x - b.x) * width, (a.y - b.y) * height);
       const reach = Math.max(
         0.12 * Math.min(width, height),
-        distance(last.wrist, last.middle),
+        Math.min(
+          distance(last.image[0], last.image[9]),
+          distance(image[0], image[9]),
+        ),
       );
-      if (
-        distance(last.wrist, image[0]) <= reach &&
-        distance(last.middle, image[9]) <= reach
-      )
-        side = last.side;
+      // A curled finger can obscure a single knuckle. Match a majority of
+      // the palm landmarks before deciding this is a different hand.
+      const matches = [0, 5, 9, 13, 17].filter(
+        (i) => distance(last.image[i], image[i]) <= reach,
+      );
+      if (matches.length >= 3) {
+        const dx = (image[9].x - image[0].x) * width;
+        const dy = (image[9].y - image[0].y) * height;
+        const ax = (image[17].x - image[5].x) * width;
+        const ay = (image[17].y - image[5].y) * height;
+        const area = Math.abs(dx * ay - dy * ax);
+        // A narrow projected palm gives little evidence of left versus right.
+        // Require two broad views before correcting a free hand's side.
+        const broad =
+          area > 0.35 * Math.max(1, dx * dx + dy * dy, ax * ax + ay * ay);
+        if (!this.ball.holding && broad) pendingSide = detected;
+        if (!pendingSide || last.pendingSide !== detected) side = last.side;
+      }
     }
-    this.previousPalm = { side, wrist: image[0], middle: image[9] };
+    this.previousPalm = { side, image, pendingSide };
     return side;
   }
 
@@ -884,6 +911,7 @@ export class HandOverlay {
   private hide(): void {
     clearTimeout(this.expire);
     this.previousPalm = undefined;
+    this.palmDepth.reset();
     this.stopMotion();
     this.ball.lose();
     this.diagnostics.ballHeld = false;
@@ -927,6 +955,7 @@ export class HandOverlay {
 
   dispose(): void {
     this.disposed = true;
+    this.palmDepth.reset();
     this.stopMotion();
     this.ball.lose();
     clearTimeout(this.pendingCPUFrame);

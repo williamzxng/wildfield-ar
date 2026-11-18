@@ -250,167 +250,133 @@ function wrapFingers(points: THREE.Vector3[], ballRadius: number) {
   }
 }
 
-// Transform the ends of each web rail with the attached skin, then bend the
-// tissue between those posed ends. Ordinary linear bone weights rotate a
-// wide sheet through itself when the thumb comes across the palm.
-interface WebRail {
-  start: number;
-  end: number;
-  rest: THREE.CubicBezierCurve3;
-}
-function firstWebDeformer(
-  geometry: THREE.BufferGeometry,
-  rails: WebRail[],
-  rings: number[][],
+/** Paint across the palm, first web and thumb as one connected surface.
+ * All smoothing happens in bind space. The GPU then uses the same four
+ * normalized bone weights on both sides of the former socket boundary. */
+function smoothThumbWeights(
+  vertices: number[],
+  triangles: number[],
+  bones: number[],
+  weights: number[],
+  webRings: number[][],
 ) {
-  const positions = geometry.getAttribute("position") as THREE.BufferAttribute;
-  const normals = geometry.getAttribute("normal") as THREE.BufferAttribute;
-  positions.setUsage(THREE.DynamicDrawUsage);
-  normals.setUsage(THREE.DynamicDrawUsage);
-  const ids = geometry.getAttribute("skinIndex");
-  const weights = geometry.getAttribute("skinWeight");
-  const joints = new Map<number, THREE.Matrix4>();
-  function attachment(id: number) {
-    const influences = [];
+  const count = vertices.length / 3;
+  const joints = parentOf.length;
+  const field = new Float32Array(count * joints);
+  for (let i = 0; i < count; i++) {
     for (let k = 0; k < 4; k++) {
-      const weight = weights.getComponent(id, k);
-      if (!weight) continue;
-      const bone = ids.getComponent(id, k);
-      if (!joints.has(bone)) joints.set(bone, new THREE.Matrix4());
-      influences.push({ matrix: joints.get(bone)!, weight });
+      field[i * joints + bones[i * 4 + k]] += weights[i * 4 + k];
     }
-    return influences;
   }
-  const curves = rails.map(({ start, end, rest }) => {
-    // The remaining palm sockets were relaxed after loft construction.
-    // Move the first tangent with its final attachment as well.
-    const root = new THREE.Vector3().fromBufferAttribute(positions, start);
-    rest.v1.add(root).sub(rest.v0);
-    rest.v0.copy(root);
-    return { rest, palm: attachment(start), thumb: attachment(end) };
-  });
-  const inverseBinds = bindFrames.map((frame) => frame.clone().invert());
-  const wrist = new THREE.Matrix4(),
-    temp = new THREE.Vector3();
-  const along = new THREE.Vector3(),
-    around = new THREE.Vector3();
-  const samples = rings.map((ring) => ring.map(() => new THREE.Vector3()));
-  const restRings = rings.map((ring, row) => {
-    const points = ring.map((_, side) =>
-      curves[side].rest.getPoint(row / (rings.length - 1)),
-    );
-    const center = points
-      .reduce((sum, p) => sum.add(p), new THREE.Vector3())
-      .multiplyScalar(1 / points.length);
-    return points.map((p) => p.sub(center));
-  });
-  function orientation(points: THREE.Vector3[], out: THREE.Quaternion) {
-    const q = points.length / 4;
-    const x = along.subVectors(points[0], points[2 * q]).normalize();
-    const y = around
-      .subVectors(points[q], points[3 * q])
-      .cross(x)
-      .normalize();
-    return out.setFromRotationMatrix(
-      segmentBasis.makeBasis(x, y, temp.crossVectors(x, y)),
-    );
+  // The thenar pad travels with the thumb metacarpal. The free margin
+  // fans back towards the index insertion and forwards onto the thumb.
+  const last = webRings.length - 1;
+  for (let row = 1; row < last; row++) {
+    const t = row / last;
+    const metacarpal = 4 * t * (1 - t);
+    webRings[row].forEach((vertex, side) => {
+      const palm = webRings[0][side] * joints;
+      const thumb = webRings[last][side] * joints;
+      for (let j = 0; j < joints; j++)
+        field[vertex * joints + j] =
+          (1 - metacarpal) *
+          THREE.MathUtils.lerp(field[palm + j], field[thumb + j], t);
+      field[vertex * joints + 1] += metacarpal;
+    });
   }
-  const last = rings.length - 1;
-  const startBasis = orientation(restRings[0], new THREE.Quaternion()).invert();
-  const endBasis = orientation(
-    restRings[last],
-    new THREE.Quaternion(),
-  ).invert();
-  const startTurn = new THREE.Quaternion(),
-    endTurn = new THREE.Quaternion();
-  const center = new THREE.Vector3();
-  const centerline = new THREE.CubicBezierCurve3();
-  const controls = [centerline.v0, centerline.v1, centerline.v2, centerline.v3];
-  const control = new THREE.Vector3();
-  const palmOffsets = rails.map(() => new THREE.Vector3());
-  const thumbOffsets = rails.map(() => new THREE.Vector3());
-  function skin(
-    p: THREE.Vector3,
-    at: ReturnType<typeof attachment>,
-    out: THREE.Vector3,
-  ) {
-    out.set(0, 0, 0);
-    for (const { matrix, weight } of at)
-      out.addScaledVector(temp.copy(p).applyMatrix4(matrix), weight);
+  const adjacency = new Map<number, Set<number>>();
+  for (let i = 0; i < count; i++) {
+    const x = vertices[3 * i],
+      y = vertices[3 * i + 1];
+    if (x < -0.017 && x > -0.067 && y > 0.002 && y < 0.083)
+      adjacency.set(i, new Set());
   }
-  return (frames: THREE.Matrix4[]) => {
-    wrist.copy(frames[0]).invert().premultiply(bindFrames[0]);
-    for (const [bone, matrix] of joints)
-      matrix.multiplyMatrices(wrist, frames[bone]).multiply(inverseBinds[bone]);
-    for (const p of controls) p.set(0, 0, 0);
-    for (let side = 0; side < curves.length; side++) {
-      const { rest, palm, thumb } = curves[side];
-      skin(rest.v0, palm, samples[0][side]);
-      skin(rest.v3, thumb, samples[last][side]);
-      centerline.v0.add(samples[0][side]);
-      centerline.v3.add(samples[last][side]);
-      skin(rest.v1, palm, control);
-      centerline.v1.add(control);
-      skin(rest.v2, thumb, control);
-      centerline.v2.add(control);
+  for (let i = 0; i < triangles.length; i += 3) {
+    for (let k = 0; k < 3; k++) {
+      const a = triangles[i + k],
+        b = triangles[i + ((k + 1) % 3)];
+      adjacency.get(a)?.add(b);
+      adjacency.get(b)?.add(a);
     }
-    for (const p of controls) p.multiplyScalar(1 / rails.length);
-    orientation(samples[0], startTurn).multiply(startBasis);
-    orientation(samples[last], endTurn).multiply(endBasis);
-    const width =
-      samples[last][0].distanceTo(samples[last][rails.length / 2]) /
-      restRings[last][0].distanceTo(restRings[last][rails.length / 2]);
-    // The palm socket can change shape independently of the thumb. Carry
-    // that small displacement into adjacent rows to keep the seam smooth.
-    for (let side = 0; side < rails.length; side++) {
-      palmOffsets[side]
-        .subVectors(samples[0][side], centerline.v0)
-        .sub(temp.copy(restRings[0][side]).applyQuaternion(startTurn));
-      thumbOffsets[side]
-        .subVectors(samples[last][side], centerline.v3)
-        .sub(
-          temp
-            .copy(restRings[last][side])
-            .applyQuaternion(endTurn)
-            .multiplyScalar(width),
+  }
+  // Short edges carry more influence. Otherwise the long diagonals at
+  // the palm-to-thumb junction pull a row past its immediate neighbors.
+  const brush = Array.from(adjacency, ([vertex, neighbors]) => {
+    const i = 3 * vertex;
+    const x = vertices[i],
+      y = vertices[i + 1],
+      z = vertices[i + 2];
+    const edges = Array.from(neighbors, (neighbor) => {
+      const n = 3 * neighbor;
+      const length = Math.hypot(
+        x - vertices[n],
+        y - vertices[n + 1],
+        z - vertices[n + 2],
+      );
+      return { neighbor, influence: 1 / Math.max(0.002, length) };
+    });
+    const total = edges.reduce((sum, edge) => sum + edge.influence, 0);
+    for (const edge of edges) edge.influence /= total;
+    const falloff =
+      THREE.MathUtils.smoothstep(-x, 0.017, 0.03) *
+      (1 - THREE.MathUtils.smoothstep(-x, 0.058, 0.067)) *
+      THREE.MathUtils.smoothstep(y, 0.005, 0.015) *
+      (1 - THREE.MathUtils.smoothstep(y, 0.076, 0.084));
+    return { vertex, edges, falloff };
+  });
+  const previousShape = new Float64Array(vertices.length);
+  const previousField = new Float32Array(field.length);
+  const average = new Float64Array(joints);
+  for (let pass = 0; pass < 8; pass++) {
+    previousShape.set(vertices);
+    previousField.set(field);
+    for (const { vertex, edges, falloff } of brush) {
+      const i = vertex * 3,
+        offset = vertex * joints;
+      let x = 0,
+        y = 0,
+        z = 0;
+      average.fill(0);
+      for (const { neighbor, influence } of edges) {
+        const n = neighbor * 3,
+          base = neighbor * joints;
+        x += previousShape[n] * influence;
+        y += previousShape[n + 1] * influence;
+        z += previousShape[n + 2] * influence;
+        for (let j = 0; j < joints; j++)
+          average[j] += previousField[base + j] * influence;
+      }
+      const shapeBlend = 0.65 * falloff;
+      vertices[i] = THREE.MathUtils.lerp(previousShape[i], x, shapeBlend);
+      vertices[i + 1] = THREE.MathUtils.lerp(
+        previousShape[i + 1],
+        y,
+        shapeBlend,
+      );
+      vertices[i + 2] = THREE.MathUtils.lerp(
+        previousShape[i + 2],
+        z,
+        shapeBlend,
+      );
+      for (let j = 0; j < joints; j++)
+        field[offset + j] = THREE.MathUtils.lerp(
+          previousField[offset + j],
+          average[j],
+          0.72 * falloff,
         );
     }
-    for (let row = 1; row < last; row++) {
-      const t = row / last;
-      centerline.getPoint(t, center);
-      turn.slerpQuaternions(startTurn, endTurn, t);
-      for (let side = 0; side < rails.length; side++) {
-        const p = samples[row][side]
-          .copy(restRings[row][side])
-          .applyQuaternion(turn)
-          .multiplyScalar(1 + (width - 1) * t)
-          .add(center)
-          .addScaledVector(palmOffsets[side], (1 - t) ** 2)
-          .addScaledVector(thumbOffsets[side], t ** 2);
-        positions.setXYZ(rings[row][side], p.x, p.y, p.z);
-      }
-    }
-    for (let row = 1; row < rings.length - 1; row++) {
-      const ring = rings[row];
-      for (let side = 0; side < ring.length; side++) {
-        along.subVectors(samples[row + 1][side], samples[row - 1][side]);
-        around.subVectors(
-          samples[row][(side + 1) % ring.length],
-          samples[row][(side + ring.length - 1) % ring.length],
-        );
-        along.cross(around).normalize();
-        normals.setXYZ(ring[side], along.x, along.y, along.z);
-      }
-    }
-    // The six moving rings are contiguous in both GPU buffers.
-    const first = 3 * rings[1][0],
-      count = 3 * (rings.length - 2) * rails.length;
-    for (const buffer of [positions, normals]) {
-      buffer.clearUpdateRanges();
-      buffer.addUpdateRange(first, count);
-      buffer.needsUpdate = true;
-    }
-  };
+  }
+  for (const { vertex } of brush) {
+    const w = field.subarray(vertex * joints, (vertex + 1) * joints);
+    const influences = Array.from(w.keys())
+      .sort((a, b) => w[b] - w[a])
+      .slice(0, 4);
+    const sum = influences.reduce((total, j) => total + w[j], 0);
+    influences.forEach((joint, k) => {
+      bones[4 * vertex + k] = joint;
+      weights[4 * vertex + k] = w[joint] / sum;
+    });
+  }
 }
 
 function gloveGeometry() {
@@ -612,7 +578,6 @@ function gloveGeometry() {
   // pointing down the palm and joins the thumb pointing up the phalanx.
   // These tangents form the U of the first web, even viewed edge-on.
   const thumbCollar = 1.74;
-  const webRails: WebRail[] = [];
   const webRings: number[][] = [thumbSocket];
   function thumbLoft(collar: number[]) {
     const at = (i: number) => new THREE.Vector3().fromArray(vertices, i * 3);
@@ -649,7 +614,6 @@ function gloveGeometry() {
         end.clone().addScaledVector(endTangent, -reach),
         end,
       );
-      webRails.push({ start: v, end: collar[side], rest: curve });
       return curve;
     });
     let previous = thumbSocket;
@@ -754,6 +718,8 @@ function gloveGeometry() {
       }
     }
   }
+
+  smoothThumbWeights(vertices, indices, bones, weights, webRings);
   const geometry = new THREE.BufferGeometry();
   geometry.setIndex(indices);
   geometry.setAttribute(
@@ -766,9 +732,7 @@ function gloveGeometry() {
     new THREE.Float32BufferAttribute(weights, 4),
   );
   geometry.computeVertexNormals();
-  const poseWeb = firstWebDeformer(geometry, webRails, webRings);
-  poseWeb(bindFrames);
-  return { geometry, poseWeb };
+  return geometry;
 }
 
 export class RiggedHandModel {
@@ -779,15 +743,12 @@ export class RiggedHandModel {
   private readonly bones = parentOf.map(() => new THREE.Bone());
   private readonly frames = parentOf.map(() => new THREE.Matrix4());
   private readonly points = bindPoints.map(() => new THREE.Vector3());
-  private readonly poseWeb: ReturnType<typeof firstWebDeformer>;
   private lastPose = -Infinity;
   private previousHand: string | undefined;
 
   constructor() {
-    const { geometry, poseWeb } = gloveGeometry();
-    this.poseWeb = poseWeb;
     this.mesh = new THREE.SkinnedMesh(
-      geometry,
+      gloveGeometry(),
       new THREE.MeshLambertMaterial({ color: 0xffffff }),
     );
     this.mesh.name = "Wrist glove";
@@ -884,7 +845,6 @@ export class RiggedHandModel {
       wrapFingers(this.points, heldBall.radiusPx);
     }
     jointFrames(this.points, this.frames);
-    this.poseWeb(this.frames);
     this.applyFrames(this.frames);
     this.lastPose = now;
     this.previousHand = handedness;

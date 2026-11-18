@@ -7,9 +7,11 @@ type PalmSize = {
   time: number;
   across: number;
   along: number;
-  basis: string;
+  diagonal: number;
   rotation?: Quaternion;
 };
+type Span = "across" | "along" | "diagonal";
+const palmSpans: readonly Span[] = ["across", "along", "diagonal"];
 
 /** A push along the viewing ray has little screen travel. Two perpendicular
  * palm spans shrinking together provide evidence of forward motion. Neither
@@ -20,6 +22,7 @@ export class ForwardFlick {
     speed: number;
     expires: number;
     needsSnap: boolean;
+    spans: [Span, Span];
   };
 
   reset() {
@@ -70,53 +73,59 @@ export class ForwardFlick {
       const facing = Math.hypot(dx, dy) / Math.hypot(dx, dy, dz);
       return pixels >= 10 && facing >= 0.5 ? pixels / facing : 0;
     };
-    let across = span(5, 17),
-      along = span(0, 9);
-    let basis = "palm";
-    if (Math.min(across, along) < 12) {
-      basis = across < along ? "knuckles-edge" : "wrist-edge";
-      across = Math.max(across, along);
-      along = span(0, 17);
-    }
-    if (!(across >= 12 && along >= 12)) return this.miss();
-    const sample = { time, across, along, basis, rotation };
-    if (this.impulse && this.impulse.basis !== basis) this.impulse = undefined;
-    if (this.samples.at(-1)?.basis !== basis) this.miss();
+    const sample: PalmSize = {
+      time,
+      across: span(5, 17),
+      along: span(0, 9),
+      diagonal: span(0, 17),
+      rotation,
+    };
+    if (palmSpans.filter((key) => sample[key] >= 12).length < 2)
+      return this.miss();
     const previous = this.samples.at(-1);
     if (previous && time <= previous.time) return;
-    if (
-      this.impulse &&
-      this.impulse.basis === basis &&
-      sample.across > this.impulse.across * 1.055 &&
-      sample.along > this.impulse.along * 1.055
-    )
-      this.impulse = undefined;
+    const pulse = this.impulse;
+    if (pulse) {
+      // Repositioning a closed hand can prime a push. If the player then
+      // rolls their wrist to inspect it, that earlier push is no longer a throw.
+      // Continued extension through the turn can produce its own impulse below.
+      const turned =
+        rotation && pulse.rotation && rotation.angleTo(pulse.rotation) > 0.52;
+      if (
+        turned ||
+        pulse.spans.every((key) => sample[key] > pulse[key] * 1.055)
+      )
+        this.impulse = undefined;
+    }
     this.samples = this.samples.filter((point) => time - point.time <= 440);
-    if (
-      previous &&
-      sample.across < previous.across &&
-      sample.along < previous.along
-    ) {
+    if (previous) {
       for (const from of this.samples) {
         const dt = time - from.time;
         if (dt < 35) continue;
-        const across = 1 - sample.across / from.across;
-        const along = 1 - sample.along / from.along;
+        // Keep the same anatomical lengths on both ends of a comparison. If
+        // a wrist turns edge-on during the throw, the wrist and its diagonal
+        // are still observed on both frames, including the last face-on one.
+        const [a, b] = palmSpans.filter(
+          (key) => Math.min(sample[key], previous[key], from[key]) >= 12,
+        );
+        if (!a || !b || sample[a] >= previous[a] || sample[b] >= previous[b])
+          continue;
+        const across = 1 - sample[a] / from[a];
+        const along = 1 - sample[b] / from[b];
         const turn =
           from.rotation && rotation ? from.rotation.angleTo(rotation) : 0;
         // Turning about the wrist changes how far the knuckles sit from the
         // lens. Discount the contraction this much angular travel of a palm
         // at this apparent size can explain before looking for a push.
         const pivot =
-          Math.max(from.across, from.along) / (0.7 * Math.max(width, height));
+          Math.max(from[a], from[b]) / (0.7 * Math.max(width, height));
         const shrink = (across + along) / 2 - 2 * Math.sin(turn / 2) * pivot;
         const speed = (1000 * shrink) / dt;
         if (
           Math.min(across, along) < 0.025 ||
           Math.max(across, along) > 0.48 ||
           Math.abs(across - along) > Math.min(0.12, shrink * 1.1) ||
-          Math.min(from.across - sample.across, from.along - sample.along) <
-            1.3 ||
+          Math.min(from[a] - sample[a], from[b] - sample[b]) < 1.3 ||
           speed < 0.26
         )
           continue;
@@ -131,6 +140,7 @@ export class ForwardFlick {
           continue;
         this.impulse = {
           ...sample,
+          spans: [a, b],
           speed: clamp(0.72 + speed, 0.9, 2.4),
           needsSnap,
           expires: time + clamp((time - previous.time) * 2.5, 230, 380),
