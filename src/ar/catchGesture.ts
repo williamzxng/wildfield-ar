@@ -15,7 +15,9 @@ import type { Quaternion } from "three";
 
 export type CatchMotion = NonNullable<ReturnType<typeof readGesture>> & {
   forward?: boolean;
+  aimed?: boolean;
 };
+type ScreenPoint = { x: number; y: number };
 export interface CatchTarget {
   kind: BallKind;
   x: number;
@@ -26,6 +28,7 @@ export interface CatchTarget {
 }
 export interface CatchWorld {
   targets(width: number, height: number): readonly CatchTarget[];
+  creatureTarget?(): ScreenPoint | null;
   magnet?(kind: BallKind | null, x: number, y: number, strength: number): void;
   view?(width: number, height: number): CatchTarget | null;
   grab(
@@ -58,6 +61,9 @@ type PalmSample = Sample & {
   wristX: number;
   wristY: number;
   rotation?: Quaternion;
+  target?: ScreenPoint | null;
+  extension?: number;
+  gap: number;
 };
 
 function palmSample(
@@ -65,6 +71,8 @@ function palmSample(
   t: number,
   width: number,
   height: number,
+  gap: number,
+  extension?: number,
 ): PalmSample {
   let x = 0,
     y = 0;
@@ -78,11 +86,83 @@ function palmSample(
     t,
     wristX: points[0].x,
     wristY: points[0].y,
+    gap,
+    extension,
     angle: Math.atan2(
       (points[9].y - points[0].y) * height,
       (points[9].x - points[0].x) * width,
     ),
   };
+}
+
+// On a short throw the hand may barely change apparent size. Compare hand
+// travel with the creature's projection so panning the phone cannot aim a throw.
+function motionTowardTarget(
+  from: PalmSample,
+  tail: PalmSample,
+  to: PalmSample,
+  width: number,
+  height: number,
+  palm: number,
+): CatchMotion | undefined {
+  if (!from.target || !to.target) return;
+  const tx = (from.target.x - from.x) * width,
+    ty = (from.target.y - from.y) * height;
+  const distance = Math.hypot(tx, ty);
+  if (distance < 5) return;
+  const x = (to.x - from.x) * width,
+    y = (to.y - from.y) * height;
+  const travel = Math.hypot(x, y);
+  const along = (x * tx + y * ty) / distance;
+  const wx = (to.wristX - from.wristX) * width,
+    wy = (to.wristY - from.wristY) * height;
+  const shared = Math.min(along, (wx * tx + wy * ty) / distance);
+  const dt = (to.t - from.t) / 1000,
+    short = Math.min(width, height);
+  const threshold = Math.max(6, short * 0.018, Math.min(14, palm * 0.09));
+  const remaining = Math.hypot(
+    (to.target.x - to.x) * width,
+    (to.target.y - to.y) * height,
+  );
+  const recent =
+    ((to.x - tail.x) * width * tx + (to.y - tail.y) * height * ty) / distance;
+  if (
+    shared < threshold ||
+    along < travel * 0.76 ||
+    distance - remaining < threshold * 0.65 ||
+    recent < 1.5 ||
+    shared < travel * 0.6 ||
+    shared / dt < short * 0.085 ||
+    rotationDominates(from, to, width, height, palm)
+  )
+    return;
+  return {
+    vx: x / width / dt,
+    vy: y / height / dt,
+    speed: Math.max(0.82, travel / short / dt),
+    spin: 0,
+    style: "normal",
+    aimed: true,
+  };
+}
+
+function loosenedGrip(from: PalmSample, to: PalmSample, settledPinch: boolean) {
+  if (
+    to.extension !== undefined &&
+    from.extension !== undefined &&
+    to.extension >= 0.34 &&
+    to.extension - from.extension >= 0.18
+  )
+    return true;
+  // A pickup lift often shifts just the thumb. Allow a pinch release once
+  // the ball has settled, with long fingers visibly free and a fresh separation.
+  return (
+    settledPinch &&
+    (to.extension === undefined || to.extension >= 0.62) &&
+    from.gap <= 0.48 &&
+    to.gap >= 0.4 &&
+    to.gap - from.gap >= 0.18
+  );
 }
 
 // Turning about the wrist moves the knuckles; turning around the middle of
@@ -127,6 +207,7 @@ export class CatchGesture {
   private pinchGap = 0;
   private pinchDepth?: number;
   private lastClosedAt = 0;
+  private pickedUpAt = -Infinity;
   private curledExtension = 1;
   private recent?: { motion: CatchMotion; end: Sample };
   private readonly forward = new ForwardFlick();
@@ -180,7 +261,14 @@ export class CatchGesture {
     const depth = metricPinchGap(pose.world);
     const extension = fingerExtension(pose, width, height);
     const carrying = this.holding;
-    const sample = palmSample(pose.image, time, width, height);
+    const sample = palmSample(
+      pose.image,
+      time,
+      width,
+      height,
+      depth ?? measured.gap,
+      extension,
+    );
     if (
       !carrying &&
       [0, 4, 5, 8, 9, 17].some((i) => {
@@ -215,10 +303,12 @@ export class CatchGesture {
       this.displayedRotation = undefined;
       this.history = [sample];
       this.forward.reset();
+      this.pickedUpAt = time;
       this.lastClosedAt = time;
       this.curledExtension = extension ?? 1;
     }
     sample.rotation = this.anchor.rotation;
+    sample.target = this.world.creatureTarget?.();
     this.forward.record(
       pose.image,
       width,
@@ -485,6 +575,9 @@ export class CatchGesture {
       motion = push;
     const openedInDepth =
       !!push && depth !== undefined && depth >= 0.4 && depthChange >= 0.16;
+    const assisted = inspecting
+      ? undefined
+      : this.openingFlick(sample, width, height, measured.palm);
     const openingNow = wrapped
       ? uncurled
       : (extension === undefined || extension >= 0.64) &&
@@ -492,6 +585,16 @@ export class CatchGesture {
           (separated && depthAgrees) ||
           measured.gap >= 0.59 ||
           (measured.gap >= 0.43 && depth !== undefined && depth >= 0.69));
+    if (
+      assisted &&
+      (!openingNow ||
+        !motion ||
+        this.opening ||
+        (assisted.aimed && motion.speed < 0.85))
+    ) {
+      this.release(this.anchor!.x, this.anchor!.y, assisted);
+      return;
+    }
     if (!openingNow) {
       this.votes = 0;
       this.opening = undefined;
@@ -525,6 +628,39 @@ export class CatchGesture {
     )
       return;
     const { x, y, motion: release } = this.opening;
+    this.release(x, y, release);
+  }
+
+  private openingFlick(
+    sample: PalmSample,
+    width: number,
+    height: number,
+    palm: number,
+  ) {
+    // One observation can show the fingers opening before the push. Once
+    // several samples have shown an open hand, a later reach is a new action.
+    const earlier = this.history.at(-3);
+    const push = this.forward.motion(sample.t, true);
+    for (const from of this.history) {
+      const dt = sample.t - from.t;
+      const settledPinch = from.t - this.pickedUpAt >= 210;
+      if (dt < 24 || dt > 320 || !loosenedGrip(from, sample, settledPinch))
+        continue;
+      const tail = earlier && earlier.t > from.t ? earlier : from;
+      if (loosenedGrip(from, tail, settledPinch)) continue;
+      const toward = motionTowardTarget(
+        from,
+        tail,
+        sample,
+        width,
+        height,
+        palm,
+      );
+      if (toward || push) return toward ?? push;
+    }
+  }
+
+  private release(x: number, y: number, release: CatchMotion) {
     this.world.release(x, y, release, this.heldRadiusFraction);
     this.held = this.anchor = this.opening = this.recent = undefined;
     this.history = [];

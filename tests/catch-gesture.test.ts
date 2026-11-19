@@ -18,7 +18,7 @@ function hand(x: number, y: number, gap: number, hand = "Right") {
   image[17].x += 32 / w;
   return { image, handedness: hand };
 }
-function fixture() {
+function fixture(creatureTarget?: () => { x: number; y: number } | null) {
   const targets: CatchTarget[] = [
     { kind: "standard", x: 0.31, y: 0.72, radiusPx: 23 },
     { kind: "advanced", x: 0.5, y: 0.72, radiusPx: 12 },
@@ -31,6 +31,7 @@ function fixture() {
   const hints: number[] = [];
   let cancellations = 0;
   const g = new CatchGesture({
+    creatureTarget,
     targets: () => targets,
     magnet: (_kind, _x, _y, strength) => {
       hints.push(strength);
@@ -320,6 +321,95 @@ function articulated(closed: boolean, gap: number, scale = 1, lift = 0) {
   };
 }
 
+// Open the finger joints independently of palm travel.
+function loosening(amount: number, dx = 0, dy = 0, scale = 1) {
+  const from = articulated(true, 0.82),
+    to = articulated(false, 0.82);
+  const world = from.world.map((p, i) => ({
+    x: p.x + (to.world[i].x - p.x) * amount,
+    y: p.y + (to.world[i].y - p.y) * amount,
+    z: p.z + (to.world[i].z - p.z) * amount,
+  }));
+  const image = world.map((p) => ({
+    x: 0.5 + (1000 * p.x * scale + dx) / w,
+    y: 0.72 + ((1000 * p.y - 15) * scale + dy) / h,
+    z: (1000 * p.z * scale) / w,
+  }));
+  return { image, world, handedness: "Right" };
+}
+
+test("a short reach toward the visible creature and a partial finger opening releases from below and to its side", () => {
+  for (const mode of [
+    "toward",
+    "away",
+    "curled",
+    "pan",
+    "offscreen",
+    "already open",
+    "stopped",
+  ]) {
+    const target = { x: 0.38, y: 0.49 };
+    const { g, releases } = fixture(() =>
+      mode === "offscreen" ? null : { ...target },
+    );
+    const see = (t: number, opened: number, dx = 0, dy = 0) =>
+      g.observe(loosening(opened, dx, dy), w, h, t);
+    see(0, 1);
+    see(65, 0);
+    see(125, 0);
+    assert.ok(g.holding);
+    see(250, 0, 55, 28);
+    see(380, 0, 55, 28);
+    see(500, 0, 55, 28);
+    if (mode === "already open") {
+      see(540, 0.4, 55, 28);
+      see(590, 0.4, 55, 28);
+      see(635, 0.4, 55, 28);
+    }
+    const dir = mode === "away" ? -1 : 1;
+    const dx = -6 * dir,
+      dy = -12 * dir;
+    if (mode === "pan") {
+      target.x += dx / w;
+      target.y += dy / h;
+    }
+    if (mode === "stopped") {
+      see(530, 0, 55 + dx, 28 + dy);
+      see(580, 0, 55 + dx, 28 + dy);
+      see(630, 0, 55 + dx, 28 + dy);
+    }
+    see(680, mode === "curled" ? 0 : 0.4, 55 + dx, 28 + dy);
+    assert.equal(releases.length, mode === "toward" ? 1 : 0, mode);
+    if (releases.length) assert.ok(releases[0].motion?.aimed);
+  }
+});
+
+test("opening a settled pinch toward Mossprout and a partial uncurl during a measured depth push each release", () => {
+  const targeted = fixture(() => ({ x: 0.5, y: 0.46 }));
+  for (const [time, gap, lift] of [
+    [0, 0.12, 0],
+    [70, 0.12, 0],
+    [350, 0.12, 0],
+    [420, 0.12, 0],
+    [590, 0.45, -0.018],
+  ]) {
+    targeted.g.observe(articulated(false, gap, 1, lift), w, h, time);
+  }
+  assert.ok(targeted.releases[0]?.motion?.aimed);
+  const practice = fixture();
+  for (const [time, opened, scale] of [
+    [0, 1, 1],
+    [75, 0, 1],
+    [145, 0, 1],
+    [300, 0, 1],
+    [425, 0, 0.975],
+    [520, 0.4, 0.946],
+  ]) {
+    practice.g.observe(loosening(opened, 0, 0, scale), w, h, time);
+  }
+  assert.ok(practice.releases[0]?.motion?.forward);
+});
+
 // Rotate a rigid palm around the stationary wrist on a diagonal axis in the
 // image plane. Both projected palm spans shorten and the knuckles drift.
 function inspecting(
@@ -491,7 +581,7 @@ test("curling and loosening the thumb keeps a flicking fist latched, then uncurl
 });
 
 test("lifting a pinch and then moving just the thumb away keeps the ball while the fingers wrap", () => {
-  const { g, releases } = fixture();
+  const { g, releases } = fixture(() => ({ x: 0.5, y: 0.4 }));
   const see = (t: number, closed: boolean, gap: number, lift: number) =>
     g.observe(articulated(closed, gap, 1, lift), w, h, t);
   see(0, false, 0.1, 0);

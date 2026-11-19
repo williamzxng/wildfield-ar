@@ -11,6 +11,7 @@ type PalmSize = {
   indexDiagonal: number;
   ringDiagonal: number;
   wristSpans: number[];
+  knuckleDepthSpan: number;
   rotation?: Quaternion;
 };
 type Span = "across" | "along" | "diagonal" | "indexDiagonal" | "ringDiagonal";
@@ -22,6 +23,35 @@ const palmSpans: readonly Span[] = [
   "ringDiagonal",
 ];
 
+// Edge-on, the width of the knuckles is visible in depth even when it covers
+// few screen pixels. Two overlapping bone pairs estimate the apparent length
+// of the wrist-to-middle-knuckle bone from image and metric landmark depth.
+function knuckleDepthSpan(
+  image: readonly HandPoint[],
+  world: readonly HandPoint[] | undefined,
+  width: number,
+) {
+  if (world?.length !== 21) return 0;
+  const length = (a: number, b: number) =>
+    Math.hypot(
+      world[a].x - world[b].x,
+      world[a].y - world[b].y,
+      (world[a].z ?? 0) - (world[b].z ?? 0),
+    );
+  const middle = length(0, 9);
+  const estimate = (a: number, b: number) => {
+    const z = (world[a].z ?? 0) - (world[b].z ?? 0);
+    if (image[a].z === undefined || image[b].z === undefined) return 0;
+    const pixels = (image[a].z! - image[b].z!) * width;
+    if (!z || Math.abs(z) < 0.5 * length(a, b) || Math.abs(pixels) < 9)
+      return 0;
+    return Math.abs(pixels / z) * middle;
+  };
+  const a = estimate(5, 13),
+    b = estimate(9, 17);
+  return Math.min(a, b) > 0.82 * Math.max(a, b) ? (a + b) / 2 : 0;
+}
+
 // Different knuckles remain visible as the palm turns edge-on. Require
 // agreement across the useful wrist-to-knuckle spans when the fingers open.
 function openingPush(
@@ -32,24 +62,54 @@ function openingPush(
   turn: number,
 ) {
   if (dt > 350 || turn > 0.32) return 0;
+  const depthShrink =
+    Math.min(
+      to.knuckleDepthSpan,
+      previous.knuckleDepthSpan,
+      from.knuckleDepthSpan,
+    ) > 20 && to.knuckleDepthSpan < previous.knuckleDepthSpan
+      ? 1 - to.knuckleDepthSpan / from.knuckleDepthSpan
+      : 0;
   let smallest = Infinity,
     largest = -Infinity,
+    smallestTravel = Infinity,
     total = 0,
     advancing = 0,
+    agreeingWithDepth = 0,
     count = 0;
   for (let i = 0; i < to.wristSpans.length; i++) {
     const a = from.wristSpans[i],
       b = to.wristSpans[i];
-    if (Math.min(a, b, previous.wristSpans[i]) < 14) continue;
-    if (a - b < 1.1) return 0;
+    const usableLength = Math.min(a, b, previous.wristSpans[i]);
+    if (usableLength < 14) continue;
     count++;
     const fraction = 1 - b / a;
+    smallestTravel = Math.min(smallestTravel, a - b);
     smallest = Math.min(smallest, fraction);
     largest = Math.max(largest, fraction);
     total += fraction;
-    if (b < previous.wristSpans[i]) advancing++;
+    if (b < previous.wristSpans[i]) {
+      advancing++;
+      if (
+        usableLength >= 16 &&
+        a - b >= 1 &&
+        fraction >= Math.max(0.014, depthShrink * 0.38) &&
+        fraction <= depthShrink * 1.8
+      )
+        agreeingWithDepth++;
+    }
   }
-  if (count < 2) return 0;
+  // Off-center, turning a little can lengthen one projected diagonal during
+  // a real push. Two shortening bones plus matching depth still resolve it.
+  const depthSpeed = (1000 * depthShrink) / dt;
+  if (
+    agreeingWithDepth >= 2 &&
+    depthShrink >= 0.03 &&
+    depthShrink < 0.14 &&
+    depthSpeed >= 0.15
+  )
+    return depthSpeed;
+  if (count < 2 || smallestTravel < 1.1) return 0;
   const shrink = total / count;
   const speed = (1000 * shrink) / dt;
   return advancing >= 2 &&
@@ -154,6 +214,7 @@ export class ForwardFlick {
         atWristDepth(17, diagonal),
       ],
       rotation,
+      knuckleDepthSpan: knuckleDepthSpan(image, world, width),
     };
     if (palmSpans.filter((key) => sample[key] >= 12).length < 2)
       return this.miss();
@@ -163,6 +224,10 @@ export class ForwardFlick {
       // At video cadence a noisy wrist moves all four lengths together. Smooth
       // only the weak-release evidence, leaving strong and sparse samples immediate.
       const alpha = 1 - Math.exp(-(time - previous.time) / 70);
+      if (sample.knuckleDepthSpan && previous.knuckleDepthSpan)
+        sample.knuckleDepthSpan =
+          previous.knuckleDepthSpan +
+          alpha * (sample.knuckleDepthSpan - previous.knuckleDepthSpan);
       sample.wristSpans.forEach((raw, i) => {
         const last = previous.wristSpans[i];
         if (raw && last) sample.wristSpans[i] = last + alpha * (raw - last);

@@ -220,6 +220,17 @@ export class FloorCatch implements CatchWorld {
       : [];
   }
 
+  creatureTarget() {
+    if (!this.active || !this.camera || this.game.phase !== "held") return null;
+    const p = this.point
+      .copy(torso)
+      .applyMatrix4(this.root.matrixWorld)
+      .project(this.camera);
+    if (p.z < -1 || p.z > 1 || Math.abs(p.x) > 1 || Math.abs(p.y) > 1)
+      return null;
+    return { x: (1 + p.x) / 2, y: (1 - p.y) / 2 };
+  }
+
   /** Actual rendered projection for the glove's depth-only occluder. */
   view(width: number, height: number) {
     if (!this.active || this.game.phase !== "held") return null;
@@ -382,19 +393,16 @@ export class FloorCatch implements CatchWorld {
       x + clamp(motion.vx * 0.022, -0.04, 0.04),
       y + clamp(motion.vy * 0.022, -0.04, 0.04),
     );
-    const target = this.point
-      .copy(torso)
-      .applyMatrix4(this.root.matrixWorld)
-      .project(this.camera!);
-    if (
-      target.z < -1 ||
-      target.z > 1 ||
-      Math.abs(target.x) > 1 ||
-      Math.abs(target.y) > 1
-    )
+    const target = this.creatureTarget();
+    if (!target) return aim;
+    const { x: targetX, y: targetY } = target;
+    if (motion.aimed) {
+      // This release already matched wrist and palm travel to Mossprout. The
+      // launch still starts at the visible shell, including an off-axis grip.
+      aim.x += 0.94 * (targetX - aim.x);
+      aim.y += 0.94 * (targetY - aim.y);
       return aim;
-    const targetX = (1 + target.x) / 2,
-      targetY = (1 - target.y) / 2;
+    }
     const dx = (targetX - x) * this.width,
       dy = (targetY - y) * this.height;
     const distance = Math.hypot(dx, dy),

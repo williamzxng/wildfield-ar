@@ -97,6 +97,34 @@ test("one Poké Ball stays registered as the camera moves", (t) => {
   assert.deepEqual(field.targets(width, height)[0], shifted);
 });
 
+test("a directed release from a low side grip reaches the projected creature", (t) => {
+  const { field, cam, aim, update, phases } = setup(t);
+  assert.equal(field.creatureTarget(), null);
+  const [ball] = field.targets(width, height);
+  assert.ok(field.grab(ball.kind, ball.x, ball.y));
+  assert.deepEqual(field.creatureTarget(), aim());
+  const facing = cam.quaternion.clone();
+  cam.rotateY(Math.PI);
+  cam.updateMatrixWorld(true);
+  update();
+  assert.equal(field.creatureTarget(), null);
+  cam.quaternion.copy(facing);
+  cam.updateMatrixWorld(true);
+  update();
+  field.move(0.81, 0.79, 0.1);
+  for (let i = 0; i < 15; i++) update();
+  field.release(0.81, 0.79, {
+    style: "normal",
+    speed: 0.84,
+    spin: 0,
+    vx: -0.09,
+    vy: -0.11,
+    aimed: true,
+  });
+  for (let i = 0; i < 180; i++) update();
+  assert.ok(phases.includes("impact"));
+});
+
 test("the ball waits on the floor, fills the palm at hand depth, and launches at unchanged physical size", (t) => {
   const { field, cam, update } = setup(t);
   const mesh = field.root.getObjectByName("standard capsule")!;

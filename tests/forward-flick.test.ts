@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ForwardFlick } from "../src/ar/forwardFlick";
+import { Quaternion, Vector3 } from "three";
 
 function palm(across = 1, along = 1, fingers = 0) {
   const points = Array.from({ length: 21 }, () => ({ x: 0.5, y: 0.5 }));
@@ -117,4 +118,44 @@ test("wrist rotation, opening fingers, and a slowly receding hand do not prime a
     null,
     "drawing the hand back cancels the push",
   );
+});
+
+test("a weak push low in the camera frame survives a small side-on wrist turn", () => {
+  const width = 390,
+    height = 844,
+    focal = 590;
+  const axis = new Vector3(Math.sin(0.35), Math.cos(0.35), 0);
+  for (const contraction of [0, 0.04]) {
+    const flick = new ForwardFlick();
+    const frame = (angle: number, scale: number, time: number) => {
+      const rotation = new Quaternion().setFromAxisAngle(
+        axis,
+        (angle * Math.PI) / 180,
+      );
+      const world = Array.from({ length: 21 }, () => new Vector3());
+      world[5].set(-0.031, -0.065, -0.002);
+      world[9].set(-0.01, -0.077, 0);
+      world[13].set(0.011, -0.074, 0);
+      world[17].set(0.032, -0.062, 0.002);
+      world.forEach((p) => p.applyQuaternion(rotation));
+      const depth = 0.48 / scale;
+      // Keep the optical axis centered. The wrist sits 15 cm below it, so
+      // the near and far knuckles change projected length as the wrist turns.
+      const image = world.map((p) => ({
+        x: 0.5 + (focal * (p.x + 0.025)) / (depth + p.z) / width,
+        y: 0.5 + (focal * (p.y + 0.15)) / (depth + p.z) / height,
+        z: (focal * p.z) / depth / width,
+      }));
+      flick.record(image, width, height, time, world, rotation);
+    };
+    frame(80, 1, 0);
+    frame(80, 1, 80);
+    frame(73, 1 - contraction, 260);
+    assert.equal(
+      flick.motion(260),
+      null,
+      "this small push needs opening fingers",
+    );
+    assert.equal(!!flick.motion(260, true)?.forward, contraction > 0);
+  }
 });

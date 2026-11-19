@@ -6,7 +6,7 @@ Place Mossprout on the floor, pick up a red-and-white Poké Ball, and flick it t
 
 1. Open [Wildfield AR](https://wildfield-ar.fengzeng256869.chatgpt.site) in Android Chrome. Tap **Place Mossprout** and allow camera access. Aim at a textured patch of floor and tap **Place here** when the ring appears.
 2. Reach over the ball and pinch or curl your fingers. The ball stays on its floor spot until you grasp it, then lifts into your palm. It turns with your wrist and stays attached when you adjust your grip.
-3. You can turn your wrist to inspect the ball. To throw, open your fingers with a small forward flick toward Mossprout, even with your hand side-on. On a hit the ball opens, absorbs Mossprout, lands, and shakes. A successful catch leaves the ball closed on the ground as a few gold stars appear. A miss or escape gives you another try.
+3. Turn your wrist to inspect the ball. To throw, give it a short flick toward Mossprout and loosen your fingers. A partial opening works, including when your hand starts low or off to the side. On a hit the ball opens, absorbs Mossprout, lands, and shakes. A successful catch leaves the ball closed on the ground as a few gold stars appear. A miss or escape gives you another try.
 4. After a catch, tap **Catch another** to play again at the same spot. **Reposition** lets you choose a new floor location. **Track my hand** on the opening screen is a separate practice mode with one floating ball.
 
 A normal hit with the standard ball has a 75% chance to catch Mossprout. A hit in the center raises that to 85%.
@@ -30,7 +30,7 @@ Tap the hand status at the top of the camera view to see how many hand poses the
 
 Image-space landmarks keep the white glove registered to the visible hand. Relative depth from the world landmarks drives wrist orientation and finger flexion. The glove animates between camera observations. The rig uses the WebXR generic hand as a reference for joint proportions and deformation. [MediaPipe Hand Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker?tab=Web) · [WebXR hand model reference](https://developers.meta.com/vr/documentation/web/webxr-hands/)
 
-The wrist and knuckles position the ball in the palm. You can turn a cupped hand edge-on to inspect it. Push the hand forward and open your fingers to throw, even while the wrist is tilted. The throw detector uses camera observations on either side of the opening so the push and release can land on consecutive frames. Briefly losing sight of the fingers preserves the grip. Sustained hand loss returns the ball to the floor.
+The wrist and knuckles position the ball in the palm. The throw detector matches the start of a finger opening with either a forward push or a short movement of the wrist and palm toward Mossprout’s position on screen. It accounts for camera movement when judging aim. Briefly losing sight of the fingers preserves the grip. Sustained hand loss returns the ball to the floor.
 
 ## Development
 
