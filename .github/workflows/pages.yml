@@ -1,0 +1,40 @@
+name: Publish game
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          npm ci
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          for path in Path('src').rglob('*'):
+              if path.suffix in ('.js', '.ts', '.tsx'):
+                  s = path.read_text()
+                  s = re.sub(r'''(["'`])/(?=mark\.svg|mossprout\.png|THIRD-PARTY|balls/|vision["']|hand_landmarker|ar-engine/|hand-reference)''', r'\1/wildfield-ar/', s)
+                  path.write_text(s)
+          PY
+          npm run build -- --base=/wildfield-ar/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - uses: actions/deploy-pages@v4
+        id: deploy
