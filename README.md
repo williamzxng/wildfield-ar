@@ -44,6 +44,6 @@ On a compatible phone, check floor acquisition, anchor stability, grip, release,
 
 ## Gameplay preview
 
-[![Wildfield AR gameplay preview](https://pbs.twimg.com/amplify_video_thumb/2123815909739634688/img/0qKF6YSOg0omFN4q.jpg)](https://x.com/willz4400/status/2123817364907229393)
+https://github.com/user-attachments/assets/4fb174a0-a3c0-48f5-a01e-cefa7a62d1d6
 
 [Watch the original recording on X](https://x.com/willz4400/status/2123817364907229393).
