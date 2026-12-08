@@ -45,5 +45,3 @@ On a compatible phone, check floor acquisition, anchor stability, grip, release,
 ## Gameplay preview
 
 https://github.com/user-attachments/assets/4fb174a0-a3c0-48f5-a01e-cefa7a62d1d6
-
-[Watch the original recording on X](https://x.com/willz4400/status/2123817364907229393).
